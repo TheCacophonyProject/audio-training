@@ -17,7 +17,10 @@ import os
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 import argparse
+import contextlib
 import csv
+import functools
+import io
 import json
 import logging
 import math
@@ -178,7 +181,9 @@ def add_signals_and_tracks(meta, y, sr, duration):
     signals = None
     if meta.get("signal_version", 0) < SIGNAL_VERSION:
         end = get_end(y, sr)
-        signals, _ = signal_noise(y[: int(sr * end)], sr)
+        # signal_noise prints every signal, too much with many processes
+        with contextlib.redirect_stdout(io.StringIO()):
+            signals, _ = signal_noise(y[: int(sr * end)], sr)
         meta["signal"] = [[float(v) for v in s.to_array(decimals=2)] for s in signals]
         meta["noise"] = []
         meta["rec_end"] = float(end)
@@ -669,6 +674,37 @@ def process(audio, args, birdnet, perch, cacophony):
         perch.add(txt, meta, y, sr, duration)
 
 
+def init_worker():
+    # spawned workers don't run the __main__ block, so log the same way
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+
+def process_no_models(audio, args):
+    try:
+        process(audio, args, None, None, None)
+    except Exception:
+        logging.exception("Failed on %s", audio)
+
+
+def signal_and_rms_only(args):
+    """With no models only the cpu steps (signal, tracks, rms) run, so
+    recordings are done --processes at a time. Each still loads its audio once
+    for all the steps"""
+    files = find_audio(args.dir)
+    processes = max(1, args.processes or 1)
+    logging.info(
+        "%s recordings in %s, signal and rms only on %s processes",
+        len(files),
+        args.dir,
+        processes,
+    )
+    work = functools.partial(process_no_models, args=args)
+    with multiprocessing.Pool(processes, initializer=init_worker) as pool:
+        for i, _ in enumerate(pool.imap_unordered(work, files, chunksize=8)):
+            if (i + 1) % 100 == 0:
+                logging.info("Done %s / %s", i + 1, len(files))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("dir", help="Directory to search for recordings")
@@ -711,9 +747,20 @@ def main():
     parser.add_argument("--workers", type=int, default=4, help="BirdNET workers")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--shard-size", type=int, default=1000)
+    parser.add_argument(
+        "--processes",
+        type=int,
+        default=os.cpu_count(),
+        help="Recordings done in parallel when no model runs (--no-birdnet "
+        "--no-perch --no-cacophony), signal and rms are cpu only. Default all cpus",
+    )
     args = parser.parse_args()
     if args.birdnet_version == "2.4" and args.backend not in ("tf", "pb"):
         args.backend = "tf"
+
+    if args.no_birdnet and args.no_perch and args.no_cacophony:
+        signal_and_rms_only(args)
+        return
 
     setup_gpu()
     # each model is loaded once for the whole directory
