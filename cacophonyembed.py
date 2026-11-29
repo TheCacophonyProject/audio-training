@@ -39,6 +39,7 @@ from addtracks import (
     write_meta,
 )
 from perchembed import find_audio, load_shard_rows, shard_paths
+from utils import split_key
 
 FIELDNAMES = [
     "index",
@@ -47,6 +48,9 @@ FIELDNAMES = [
     "recording_id",
     "device_id",
     "station_id",
+    # utils.split_key, what build.py splits by, perchembed --analyse groups
+    # folds and neighbours by it
+    "split_key",
     "recording_date",
     "rec_tags",
     "track_id",
@@ -281,6 +285,7 @@ def process(txt, meta, samples, todo, args, model, embed_model, key, shards):
                 "recording_id": recording_id,
                 "device_id": meta.get("deviceId", ""),
                 "station_id": meta.get("stationId", ""),
+                "split_key": split_key(txt, meta),
                 "recording_date": meta.get("recordingDateTime", ""),
                 "rec_tags": rec_tags,
                 "track_id": track.get("id"),

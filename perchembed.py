@@ -1,8 +1,10 @@
 import argparse
 import csv
+import hashlib
 import json
 import logging
 import math
+import re
 import warnings
 from collections import Counter
 from pathlib import Path
@@ -27,6 +29,10 @@ from utils import (
 )
 
 AUDIO_EXTS = [".flac", ".wav", ".m4a", ".mp3", ".ogg"]
+CONFIRMED_KEY = "confirmed-tracks"
+# DOC tier1 clips are <plot>_BIR<x>_<date>_<time>_<clip>, a plot's recorders
+# record at the same time so can hear the same calls
+TIER1_PLOT = re.compile(r"^([A-Za-z0-9]+)_BIR[A-Za-z]_")
 # perch v2 takes 5s of 32kHz audio
 PERCH_SR = 32000
 PERCH_LENGTH = 5
@@ -197,6 +203,12 @@ def analyse(args):
     if not rows:
         logging.info("No embeddings in %s", args.out)
         return
+    for extra in args.also or []:
+        extra_embeddings, extra_rows = load_embeddings(extra, args.recursive)
+        logging.info("Also loaded %s windows from %s", len(extra_rows), extra)
+        if extra_rows:
+            embeddings = np.concatenate([embeddings, extra_embeddings])
+            rows = rows + extra_rows
     if args.prefer:
         embeddings, rows = prefer_dir(embeddings, rows, args.prefer)
     x = embeddings / (np.linalg.norm(embeddings, axis=1, keepdims=True) + 1e-10)
@@ -231,7 +243,14 @@ def analyse(args):
         tags = [tags[i] for i in keep]
         secondary = [secondary[i] for i in keep]
         x = x[keep]
-    groups = np.array([r["recording_id"] or r["file"] for r in rows])
+    groups = fold_groups(rows)
+    logging.info(
+        "%s windows in %s groups (split keys, tier1 plots), %s windows from shards "
+        "without split_key grouped by recording",
+        len(rows),
+        len(set(groups)),
+        sum(1 for r in rows if not r.get("split_key") and not TIER1_PLOT.match(Path(r["file"]).stem)),
+    )
     # the track's own tags, primary and secondary
     heard = [t | s for t, s in zip(tags, secondary)]
     # everything in a window, the track's own tags plus those of entries of
@@ -246,6 +265,35 @@ def analyse(args):
         sum(len(w) > len(t) for w, t in zip(overlap_tags, heard)),
         len(rows),
     )
+    # what the probe trains on. Every window with a tag, its window tags, except
+    # rows of --confirmed-dirs: only windows a confirmed track covers, with its
+    # tags. A tier1 tag is for the whole clip so the rest of the clip says
+    # nothing either way, it's scored but not trained on. Generic bird is never
+    # a class
+    train_tags = [w - {"bird"} for w in overlap_tags]
+    if args.confirmed_dirs:
+        dirs = [Path(d).resolve() for d in args.confirmed_dirs]
+        use = [in_dirs(r["shard_dir"], dirs) for r in rows]
+        confirmed = confirmed_labels(
+            rows, use, args.confirmed_overlap, args.confirmed_max_original, to_label
+        )
+        train_tags = [
+            (c - {"bird"} if c else set()) if u else t
+            for t, u, c in zip(train_tags, use, confirmed)
+        ]
+        logging.info(
+            "%s windows from %s, %s of them in a confirmed track so trained on",
+            sum(use),
+            args.confirmed_dirs,
+            sum(1 for u, c in zip(use, confirmed) if u and c),
+        )
+    trainable = np.array([bool(t) for t in train_tags])
+    if not trainable.all():
+        logging.info(
+            "Training on %s of %s windows, the rest are only scored",
+            int(trainable.sum()),
+            len(rows),
+        )
 
     probs = None
     classes = []
@@ -275,17 +323,18 @@ def analyse(args):
             len(classes),
         )
     else:
-        # labels heard in enough windows, rarer labels are still scored by knn
-        counts = Counter(t for w in overlap_tags for t in w)
+        # labels trained on in enough windows, rarer labels are still scored
+        # by knn
+        counts = Counter(t for w in train_tags for t in w)
         classes = sorted(l for l, c in counts.items() if c >= args.min_label_count)
         class_index = {l: i for i, l in enumerate(classes)}
         if len(classes) >= 2:
-            y = multi_hot(overlap_tags, class_index)
+            y = multi_hot(train_tags, class_index)
             logging.info(
                 "Probe trained on %s windows, %s with more than one label, of %s "
                 "labels heard in at least %s windows",
-                len(rows),
-                int((y.sum(axis=1) > 1).sum()),
+                int(trainable.sum()),
+                int((y[trainable].sum(axis=1) > 1).sum()),
                 len(classes),
                 args.min_label_count,
             )
@@ -309,40 +358,69 @@ def analyse(args):
                         if w & class_index.keys()
                         else len(classes)
                     )
-                    for w in overlap_tags
+                    for w in train_tags
                 ]
             )
             probs = np.zeros(y.shape, dtype=np.float32)
-            folds = min(args.folds, len(set(groups)))
+            # folds are made from the trained on windows, grouped (recording or
+            # tier1 plot). Every window, trained on or not, is scored by the
+            # fold that held its group out, so no window is scored by a probe
+            # that trained on its group
+            train_idx = np.flatnonzero(trainable)
+            folds = min(args.folds, len(set(groups[train_idx])))
             splitter = StratifiedGroupKFold(
                 n_splits=folds, shuffle=True, random_state=0
+            )
+            group_fold = {}
+            for k, (_, held_out) in enumerate(
+                splitter.split(x[train_idx], rarest[train_idx], groups[train_idx])
+            ):
+                for g in groups[train_idx[held_out]]:
+                    group_fold[g] = k
+            # groups with nothing trained on can go in any fold
+            row_fold = np.array(
+                [
+                    group_fold.get(g, int(hashlib.md5(g.encode()).hexdigest(), 16) % folds)
+                    for g in groups
+                ]
             )
             with warnings.catch_warnings():
                 # a fold can miss a rare label, it's then predicted as never
                 warnings.filterwarnings("ignore", message="Label .* is present in all")
                 warnings.filterwarnings("ignore", message="Label not .* is present")
-                for fold_train, fold_test in splitter.split(x, rarest, groups):
+                for k in range(folds):
+                    fold_train = trainable & (row_fold != k)
+                    fold_test = row_fold == k
                     model = probe().fit(x[fold_train], y[fold_train])
                     probs[fold_test] = model.predict_proba(x[fold_test])
-            thresholds = best_thresholds(y, probs)
+            # windows not trained on have no labels to judge against
+            thresholds = best_thresholds(y[trainable], probs[trainable])
             if args.save_probe:
-                model = probe().fit(x, y)
+                model = probe().fit(x[trainable], y[trainable])
                 joblib.dump(
                     {"model": model, "classes": classes, "thresholds": thresholds},
                     args.save_probe,
                 )
                 logging.info(
-                    "Saved probe trained on all %s windows to %s",
-                    len(rows),
+                    "Saved probe trained on all %s trained on windows to %s",
+                    int(trainable.sum()),
                     args.save_probe,
                 )
         else:
             logging.info("Need at least 2 labels with enough windows for the probe")
             classes, class_index = [], {}
     if probs is not None:
-        log_probe_metrics(
-            multi_hot(overlap_tags, class_index), probs, thresholds, classes
-        )
+        if args.load_probe:
+            log_probe_metrics(
+                multi_hot(overlap_tags, class_index), probs, thresholds, classes
+            )
+        else:
+            log_probe_metrics(
+                multi_hot(train_tags, class_index)[trainable],
+                probs[trainable],
+                thresholds,
+                classes,
+            )
 
     # neighbours from the same recording sound alike so are skipped
     neighbours = NearestNeighbors(n_neighbors=min(len(rows), args.knn * 4 + 1)).fit(x)
@@ -355,6 +433,9 @@ def analyse(args):
         # relabelled the same as label, secondary_tags is as in the txt
         result["secondary_label"] = ";".join(sorted(secondary[i]))
         result["window_label"] = ";".join(sorted(overlap_tags[i]))
+        # what the probe trained on for this window, empty if it only scored it
+        result["trained_on"] = bool(trainable[i]) and probs is not None and not args.load_probe
+        result["train_label"] = ";".join(sorted(train_tags[i])) if result["trained_on"] else ""
 
         own_prob = None
         doubtful = None
@@ -455,6 +536,81 @@ def analyse(args):
             mean("probe_own_prob"),
             mean("knn_agreement"),
         )
+
+
+def fold_groups(rows):
+    """What folds and neighbours are grouped by, per row: a tier1 clip's plot,
+    as recorders at a plot record the same calls at the same time, otherwise
+    the build's split key (utils.split_key e.g. the station, saved by
+    cacophonyembed.py) so recordings from one site never help score each other,
+    the same as they never cross train and test. Shards made before split_key
+    was saved fall back to the recording"""
+    groups = []
+    for row in rows:
+        match = TIER1_PLOT.match(Path(row["file"]).stem)
+        if match:
+            groups.append(f"plot-{match.group(1)}")
+        else:
+            groups.append(row.get("split_key") or row["recording_id"] or row["file"])
+    return np.array(groups)
+
+
+def window_span(row):
+    # perch shards have perch_start / perch_end, cacophonyembed.py shards
+    # window_start / window_end
+    return (
+        float(row.get("perch_start") or row["window_start"]),
+        float(row.get("perch_end") or row["window_end"]),
+    )
+
+
+def in_dirs(shard_dir, dirs):
+    shard_dir = Path(shard_dir).resolve()
+    return any(shard_dir == d or shard_dir.is_relative_to(d) for d in dirs)
+
+
+def confirmed_labels(rows, use, min_overlap, max_original, to_label):
+    """For the rows in use, the tags of the confirmed-tracks their window
+    overlaps by at least min_overlap seconds, None for a window no confirmed
+    track covers. Tier1's (write_best_windows.py) are 3s windows, the cacophony
+    data's (write_tightened_tracks.py) segments of one or more windows, a long
+    one labels every window in it. A confirmed track with source original is
+    the whole original track: in the cacophony data a short one kept whole, in
+    tier1 one with no window, so only those up to max_original seconds label
+    windows. Copied unscored tracks (no source) never do"""
+    cache = {}
+    labels = [None] * len(rows)
+    for i, row in enumerate(rows):
+        if not use[i]:
+            continue
+        txt = row["file"]
+        if txt not in cache:
+            try:
+                with open(txt) as f:
+                    meta = json.load(f)
+            except (OSError, json.JSONDecodeError) as e:
+                logging.warning("Can't read %s for its %s %s", txt, CONFIRMED_KEY, e)
+                meta = {}
+            cache[txt] = [
+                (
+                    float(t["start"]),
+                    float(t["end"]),
+                    {to_label(tag["what"]) for tag in t.get("tags", []) if tag.get("what")},
+                )
+                for t in meta.get(CONFIRMED_KEY) or []
+                if t.get("source") is not None
+                and (
+                    t["source"] != "original"
+                    or float(t["end"]) - float(t["start"]) <= max_original
+                )
+            ]
+        start, end = window_span(row)
+        found = set()
+        for c_start, c_end, tags in cache[txt]:
+            if min(end, c_end) - max(start, c_start) >= min_overlap:
+                found |= tags
+        labels[i] = found or None
+    return labels
 
 
 def multi_hot(tag_sets, class_index):
@@ -635,6 +791,33 @@ def main():
     parser.add_argument(
         "--load-probe",
         help="With --analyse score with this saved probe instead of training one",
+    )
+    parser.add_argument(
+        "--also",
+        nargs="+",
+        help="With --analyse also load the shards of these directories, e.g. the "
+        "tier1 ones with --out the cacophony ones for one probe on both",
+    )
+    parser.add_argument(
+        "--confirmed-dirs",
+        nargs="+",
+        help="Shard directories (of --out or --also) whose windows are only "
+        "trained on where a confirmed track (confirmed-tracks in the metadata) "
+        "covers them, with its tags, the rest are only scored",
+    )
+    parser.add_argument(
+        "--confirmed-overlap",
+        type=float,
+        default=2.0,
+        help="Seconds a window must share with a confirmed track to take its tags",
+    )
+    parser.add_argument(
+        "--confirmed-max-original",
+        type=float,
+        default=5.0,
+        help="Confirmed tracks with source original (the whole original track) "
+        "only label windows if at most this long, so short cacophony tracks kept "
+        "whole count and full length tier1 clips don't",
     )
     parser.add_argument("--flags-out", default="perch-flags.csv")
     parser.add_argument(
