@@ -505,16 +505,26 @@ def analyse(args):
         results.append(result)
 
     results.sort(key=lambda r: -1 if r["doubt"] == "" else -r["doubt"])
-    with open(args.flags_out, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(results[0].keys()))
-        writer.writeheader()
-        writer.writerows(results)
-    logging.info(
-        "Wrote %s tracks, %s flagged, to %s",
-        len(results),
-        sum(r["flagged"] for r in results),
-        args.flags_out,
-    )
+    # with --also-flags-out the --also directories' rows go to their own csv,
+    # e.g. a probe on both datasets written as one csv per dataset
+    outputs = {args.flags_out: results}
+    if args.also_flags_out:
+        also = [Path(d).resolve() for d in args.also or []]
+        outputs = {
+            args.flags_out: [r for r in results if not in_dirs(r["shard_dir"], also)],
+            args.also_flags_out: [r for r in results if in_dirs(r["shard_dir"], also)],
+        }
+    for path, path_results in outputs.items():
+        with open(path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(results[0].keys()))
+            writer.writeheader()
+            writer.writerows(path_results)
+        logging.info(
+            "Wrote %s tracks, %s flagged, to %s",
+            len(path_results),
+            sum(r["flagged"] for r in path_results),
+            path,
+        )
 
     logging.info(
         "Per label (tracks / flagged / mean own probe prob / mean knn agreement):"
@@ -820,6 +830,11 @@ def main():
         "whole count and full length tier1 clips don't",
     )
     parser.add_argument("--flags-out", default="perch-flags.csv")
+    parser.add_argument(
+        "--also-flags-out",
+        help="Write the rows of the --also directories here instead of to "
+        "--flags-out, one csv per dataset",
+    )
     parser.add_argument(
         "--min-label-count",
         type=int,

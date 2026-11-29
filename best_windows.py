@@ -23,6 +23,17 @@ this added before are replaced.
 
     python3 best_windows.py tier1-probe-spectv12AutoNoiseClean.csv \
         --out tier1-best-windows-spectv12AutoNoiseClean.csv --min-score 0.4
+
+--check-csv is a second probe's scores of the same windows, e.g. the main csv
+from the combined probe and the check from the cacophony probe that never
+trained on tier1. It doesn't change anything that's decided, each tag gets the
+check probe's best window and score (check_*) and the tags they disagree on go
+to --disagree-out:
+  main_keeps_check_low  kept, the check probe's best is under --check-low
+  main_drops_check_keeps  not kept, the check probe's best is >= --min-score
+  different_window      both keep it but their best windows share under
+                        --same-overlap seconds
+Tags the check probe has no class for aren't compared.
 """
 
 import argparse
@@ -80,6 +91,23 @@ def main():
         "--write-meta",
         action="store_true",
         help="Add a track per kept tag to each recording's metadata txt",
+    )
+    parser.add_argument(
+        "--check-csv",
+        help="Another probe's scores of the same windows, only compared, see the top",
+    )
+    parser.add_argument("--disagree-out", help="Tags the check probe disagrees on")
+    parser.add_argument(
+        "--check-low",
+        type=float,
+        default=0.1,
+        help="A kept tag whose check probe best is under this is a disagreement",
+    )
+    parser.add_argument(
+        "--same-overlap",
+        type=float,
+        default=2.0,
+        help="Seconds two best windows must share to be the same window",
     )
     parser.add_argument("--chunksize", type=int, default=50000)
     args = parser.parse_args()
@@ -228,6 +256,8 @@ def main():
                 )
             out_rows.append(result)
 
+    if args.check_csv:
+        compare_check(args, tracks, out_rows)
     with open(args.out, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(out_rows[0].keys()))
         writer.writeheader()
@@ -251,6 +281,91 @@ def main():
     )
     if args.write_meta:
         write_tracks(tracks, out_rows)
+
+
+def check_scores(args, tracks):
+    """{(track key, tag): [(start, end, score)]} from the check probe's csv for
+    the main csv's tracks and tags, and its classes"""
+    columns = ["audio", "track_id", "window_start", "window_end", "probe_scores"]
+    found = defaultdict(list)
+    classes = None
+    for chunk in pd.read_csv(
+        args.check_csv, usecols=columns, chunksize=args.chunksize, low_memory=False
+    ):
+        for row in chunk.itertuples(index=False):
+            key = (row.audio, row.track_id)
+            track = tracks.get(key)
+            if track is None or not isinstance(row.probe_scores, str):
+                continue
+            scores = {}
+            for item in row.probe_scores.split(";"):
+                label, _, score = item.rpartition(":")
+                scores[label] = float(score)
+            if classes is None:
+                classes = set(scores)
+            for tag, _ in track["tags"]:
+                if tag in scores:
+                    found[(key, tag)].append(
+                        (row.window_start, row.window_end, scores[tag])
+                    )
+    return found, classes or set()
+
+
+def compare_check(args, tracks, out_rows):
+    """Adds check_* columns to out_rows and writes the disagreements"""
+    found, classes = check_scores(args, tracks)
+    disagree = []
+    for r in out_rows:
+        r.update(check_best_start="", check_best_end="", check_best_score="", check="")
+        windows = found.get(((r["audio"], r["track_id"]), r["tag"]))
+        if r["tag"] not in classes or not windows:
+            r["check"] = "no_check"
+            continue
+        best = max(windows, key=lambda w: w[2])
+        r.update(
+            check_best_start=best[0],
+            check_best_end=best[1],
+            check_best_score=round(best[2], 3),
+        )
+        if r["keep"] and best[2] < args.check_low:
+            r["check"] = "main_keeps_check_low"
+        elif not r["keep"] and best[2] >= args.min_score:
+            r["check"] = "main_drops_check_keeps"
+        elif (
+            r["keep"]
+            and best[2] >= args.min_score
+            and r["best_start"] != ""
+            and min(float(r["best_end"]), best[1]) - max(float(r["best_start"]), best[0])
+            < args.same_overlap
+        ):
+            r["check"] = "different_window"
+        else:
+            r["check"] = "agree"
+        if r["check"] != "agree":
+            disagree.append(r)
+    summary = pd.DataFrame(out_rows)
+    logging.info(
+        "Check probe %s: %s",
+        args.check_csv,
+        summary.check.value_counts().to_dict(),
+    )
+    disagree = [r for r in disagree if r["check"] != "no_check"]
+    if args.disagree_out:
+        with open(args.disagree_out, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(out_rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(disagree)
+        per_label = (
+            pd.DataFrame(disagree).groupby(["tag", "check"]).size().unstack(fill_value=0)
+            if disagree
+            else pd.DataFrame()
+        )
+        logging.info(
+            "Wrote %s disagreements to %s, per label:\n%s",
+            len(disagree),
+            args.disagree_out,
+            per_label.to_string(),
+        )
 
 
 def write_tracks(tracks, out_rows):

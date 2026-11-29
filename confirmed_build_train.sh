@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # From an embed_analyse.sh run of a model, writes confirmed tracks into the
 # tier1 and cacophony metadata, builds both with them, then trains.
-#   1 best_windows.py          each tag's best probe / knn window, from
-#                              tier1-probe-<model name>.csv
+#   1 best_windows.py          each tag's best probe / knn window, from the
+#                              combined probe (combined-probe-tier1-<model
+#                              name>.csv). The cacophony probe, which never
+#                              trained on tier1, only checks it: where they
+#                              disagree is in tier1-disagree-<model name>.csv
 #   2 compare_best_windows.py  against each track's best rms window (needs the
 #                              tier1 metadata), what step 3 writes from. Also
 #                              a report only comparison with the current
@@ -15,8 +18,10 @@
 #                              FILTER_LABELS=1 (only the model's labels, others'
 #                              primaries keep their rms window)
 #   4 write_tightened_tracks.py confirmed-tracks into the cacophony metadata,
-#                              by the scripts/tighten_tracks.py rules, from
-#                              cacophony-flags-<model name>.csv
+#                              by the scripts/tighten_tracks.py rules, from the
+#                              combined probe (combined-probe-cacophony-<model
+#                              name>.csv). The tier1 probe only checks it:
+#                              cacophony-disagree-<model name>.csv
 #   5 build.py tier1           --best-segment --confirmed-tracks
 #   6 build.py cacophony       --confirmed-tracks
 #   7 build_auto_noise.py      auto noise records, only when the split is new
@@ -88,9 +93,14 @@ WRITE_DRY_RUN=${WRITE_DRY_RUN:-}
 # weights to start training from, default none (an imagenet base model)
 TRAIN_WEIGHTS=${TRAIN_WEIGHTS:-}
 
-# from embed_analyse.sh
-PROBE_CSV=tier1-probe-$NAME.csv
-CACOPHONY_PROBE_CSV=cacophony-flags-$NAME.csv
+# from embed_analyse.sh, the combined probe decides, the probe that never
+# trained on the dataset is only compared with it
+PROBE_CSV=combined-probe-tier1-$NAME.csv
+CACOPHONY_PROBE_CSV=combined-probe-cacophony-$NAME.csv
+TIER1_CHECK_CSV=tier1-probe-$NAME.csv
+CACOPHONY_CHECK_CSV=cacophony-flags-tier1-probe-$NAME.csv
+TIER1_DISAGREE_CSV=tier1-disagree-$NAME.csv
+CACOPHONY_DISAGREE_CSV=cacophony-disagree-$NAME.csv
 BEST_CSV=tier1-best-windows-$NAME.csv
 COMPARE_CSV=tier1-best-windows-vs-rms-$NAME.csv
 # report only, how the new windows differ from the confirmed-tracks there now
@@ -132,8 +142,14 @@ print("\n".join(json.load(open(sys.argv[1]))["labels"]))
     LABEL_ARGS=(--labels "$LABELS")
 fi
 
+TIER1_CHECK_ARGS=()
+if [[ -f "$TIER1_CHECK_CSV" ]]; then
+    TIER1_CHECK_ARGS=(--check-csv "$TIER1_CHECK_CSV" --disagree-out "$TIER1_DISAGREE_CSV")
+else
+    echo "No $TIER1_CHECK_CSV, the tier1 windows aren't checked"
+fi
 run best-windows "Best windows of $PROBE_CSV into $BEST_CSV" \
-    python3 best_windows.py "$PROBE_CSV" --out "$BEST_CSV"
+    python3 best_windows.py "$PROBE_CSV" --out "$BEST_CSV" "${TIER1_CHECK_ARGS[@]}"
 run compare "Comparing $BEST_CSV with the best rms windows into $COMPARE_CSV" \
     python3 compare_best_windows.py "$BEST_CSV" --out "$COMPARE_CSV"
 # before write_best_windows.py replaces them, nothing reads this csv
@@ -143,9 +159,18 @@ run compare-confirmed "Report: comparing $BEST_CSV with the current confirmed-tr
 run write-dry-run "Counting what would be written to $TIER1_DIR" \
     python3 write_best_windows.py "$COMPARE_CSV" "${LABEL_ARGS[@]}" --dry-run \
     $WRITE_ARGS
+# the disagreements are written by the dry run, the write makes the same ones
+CACOPHONY_CHECK_ARGS=()
+if [[ -f "$CACOPHONY_CHECK_CSV" ]]; then
+    CACOPHONY_CHECK_ARGS=(--check-flags "$CACOPHONY_CHECK_CSV"
+        --disagree-out "$CACOPHONY_DISAGREE_CSV")
+else
+    echo "No $CACOPHONY_CHECK_CSV, the cacophony windows aren't checked"
+fi
 # shellcheck disable=SC2086 # TIGHTEN_ARGS is split into arguments on purpose
 run tighten-dry-run "Counting what would be written to $CACOPHONY_DIR" \
-    python3 write_tightened_tracks.py "$CACOPHONY_PROBE_CSV" --dry-run $TIGHTEN_ARGS
+    python3 write_tightened_tracks.py "$CACOPHONY_PROBE_CSV" --dry-run \
+    "${CACOPHONY_CHECK_ARGS[@]}" $TIGHTEN_ARGS
 if [[ -n "$WRITE_DRY_RUN" ]]; then
     echo "==== WRITE_DRY_RUN set, stopping, counts in $LOG_DIR/write-dry-run.txt" \
         "and $LOG_DIR/tighten-dry-run.txt"

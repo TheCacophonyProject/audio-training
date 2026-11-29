@@ -26,6 +26,17 @@ A label with no window over --min-prob has no confirmed tracks, it's dropped.
 Tracks not in the flags csv (no human tag) are copied as they are.
 
     python3 write_tightened_tracks.py cacophony-flags-<model>.csv --dry-run
+
+Generic bird is dropped from the labels, a track only tagged bird isn't judged
+so is copied as it is (as when the flags csv leaves bird out).
+
+--check-flags is a second probe's flags of the same windows, e.g. the main
+from the combined probe and the check from the tier1 probe that never trained
+on the cacophony data. It doesn't change what's written, the windows it
+disagrees on go to --disagree-out:
+  main_keeps_check_low    main >= --min-prob, check under --check-low
+  main_drops_check_keeps  main under --min-prob, check >= it
+Only windows that are judged (not kept whole) with a check score are compared.
 """
 
 import argparse
@@ -204,6 +215,41 @@ def write_file(job):
     return counts
 
 
+def compare_check(args, d):
+    """Logs and writes the judged windows the check probe disagrees on"""
+    key = ["file", "track_id", "window_start"]
+    check = pd.read_csv(
+        args.check_flags, usecols=key + ["probe_own_prob"], low_memory=False
+    ).rename(columns={"probe_own_prob": "check_prob"})
+    judged = d[~d.keep_whole].copy()
+    for frame in (judged, check):
+        frame["track_id"] = frame["track_id"].astype(str)
+    m = judged.merge(check, on=key, how="left")
+    m = m[m.check_prob.notna()]
+    m["check"] = "agree"
+    m.loc[(m.probe_own_prob >= args.min_prob) & (m.check_prob < args.check_low), "check"] = (
+        "main_keeps_check_low"
+    )
+    m.loc[(m.probe_own_prob < args.min_prob) & (m.check_prob >= args.min_prob), "check"] = (
+        "main_drops_check_keeps"
+    )
+    logging.info(
+        "Check probe %s on %s judged windows: %s",
+        args.check_flags,
+        len(m),
+        m.check.value_counts().to_dict(),
+    )
+    disagree = m[m.check != "agree"]
+    if len(disagree):
+        logging.info(
+            "Disagreements per label:\n%s",
+            disagree.groupby(["label", "check"]).size().unstack(fill_value=0).to_string(),
+        )
+    if args.disagree_out:
+        disagree.drop(columns=["keep_whole"]).to_csv(args.disagree_out, index=False)
+        logging.info("Wrote %s disagreements to %s", len(disagree), args.disagree_out)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("flags", help="perchembed --analyse flags csv")
@@ -222,6 +268,12 @@ def main():
         help="Only tighten tracks with at least this many windows, shorter are "
         "kept whole",
     )
+    parser.add_argument(
+        "--check-flags",
+        help="Another probe's flags of the same windows, only compared, see the top",
+    )
+    parser.add_argument("--disagree-out", help="Windows the check probe disagrees on")
+    parser.add_argument("--check-low", type=float, default=0.1)
     parser.add_argument("--dry-run", action="store_true", help="Count, don't write")
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
@@ -229,12 +281,18 @@ def main():
 
     d = pd.read_csv(args.flags, usecols=COLUMNS, low_memory=False)
     d = d[d.label.notna()]
-    tags = d.label.str.split(";").apply(set)
+    # generic bird says nothing about the species, a track only tagged bird
+    # isn't judged (copied as it is)
+    tags = d.label.str.split(";").apply(lambda t: set(t) - {"bird", ""})
+    d, tags = d[tags.apply(bool)], tags[tags.apply(bool)]
+    d = d.assign(label=tags.apply(lambda t: ";".join(sorted(t))))
     if args.labels:
         keep = tags.apply(lambda t: bool(t & set(args.labels)))
         d, tags = d[keep], tags[keep]
     keep_whole = tags.apply(lambda t: bool(t & set(args.keep_labels)))
     d = d.assign(keep_whole=keep_whole | d.probe_own_prob.isna())
+    if args.check_flags:
+        compare_check(args, d)
 
     jobs = []
     for txt, g in d.groupby("file"):
