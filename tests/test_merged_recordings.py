@@ -611,7 +611,8 @@ class ConfirmedTracksTest(unittest.TestCase):
         samples = {own_track(s): s for s in dataset.samples}
         self.assertEqual(set(samples), {31, "31_secondary"})
         self.assertEqual(
-            (samples[31].start, samples[31].end, samples[31].tags), (1.0, 4.0, ["silver3"])
+            (samples[31].start, samples[31].end, samples[31].tags),
+            (1.0, 4.0, ["silver3"]),
         )
         # tomtit is only in its own track, 1s of it overlaps neither way
         self.assertEqual(samples["31_secondary"].tags, ["tomtit1"])

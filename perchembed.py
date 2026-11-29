@@ -542,7 +542,10 @@ def window_tags(rows, tags, groups):
         # perch shards have perch_start / perch_end, cacophonyembed.py shards
         # window_start / window_end (and no rms window)
         starts = np.array(
-            [float(rows[i].get("perch_start") or rows[i]["window_start"]) for i in members]
+            [
+                float(rows[i].get("perch_start") or rows[i]["window_start"])
+                for i in members
+            ]
         )
         ends = np.array(
             [float(rows[i].get("perch_end") or rows[i]["window_end"]) for i in members]

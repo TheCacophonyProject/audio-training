@@ -4,7 +4,11 @@
 #   1 best_windows.py          each tag's best probe / knn window, from
 #                              tier1-probe-<model name>.csv
 #   2 compare_best_windows.py  against each track's best rms window (needs the
-#                              tier1 metadata)
+#                              tier1 metadata), what step 3 writes from. Also
+#                              a report only comparison with the current
+#                              confirmed-tracks (--confirmed), before step 3
+#                              replaces them, in
+#                              tier1-best-windows-vs-confirmed-<model>.csv
 #   3 write_best_windows.py    confirmed-tracks, primary_starts,
 #                              secondary_starts, probe_starts and knn_starts
 #                              into the tier1 metadata, every label unless
@@ -15,7 +19,8 @@
 #                              cacophony-flags-<model name>.csv
 #   5 build.py tier1           --best-segment --confirmed-tracks
 #   6 build.py cacophony       --confirmed-tracks
-#   7 train.sh
+#   7 build_auto_noise.py      auto noise records, only when the split is new
+#   8 train.sh
 #
 #   ./confirmed_build_train.sh <model .keras> [train name]
 # e.g.
@@ -27,6 +32,18 @@
 # BUILD_ARGS go to both builds, WRITE_ARGS to write_best_windows.py e.g.
 # WRITE_ARGS="--exempt tomtit1,comred" (default none), TIGHTEN_ARGS to
 # write_tightened_tracks.py e.g. TIGHTEN_ARGS="--keep-labels comred nezpig2".
+# AUTO_NOISE_DIRS (default the cacophony dir and /data/audio-data/cacophony-noise/)
+# and AUTO_NOISE_ARGS (default "--per-recording 1 --birdnet-conf 0.05") go to
+# build_auto_noise.py, e.g. AUTO_NOISE_ARGS="--per-recording 1
+# --birdnet-conf 0.05 --signal-check".
+# The cacophony build reuses the last build's split (CACOPHONY_SPLIT_FILE,
+# default its training-data/training-split.json, copied to LOG_DIR before the
+# build replaces it) so recordings stay in the same set and the test set is
+# the same between models. New recordings join their site's set, new sites are
+# split randomly. The auto noise records follow that split so aren't rebuilt,
+# unless there was no split file (a fresh split), no auto noise records yet or
+# REBUILD_AUTO_NOISE=1 (e.g. after downloading new sites).
+# CACOPHONY_SPLIT_FILE="" makes a fresh split, and rebuilds the auto noise.
 # WRITE_DRY_RUN=1 stops after counting what steps 3 and 4 would write. Each
 # task writes its output to its own .txt file in LOG_DIR. Back up the tier1
 # and cacophony metadata before running, steps 3 and 4 edit it in place
@@ -61,6 +78,12 @@ CACOPHONY_OUT=${CACOPHONY_OUT:-/data2/audio-training/audio-training}
 BUILD_ARGS=${BUILD_ARGS:-}
 WRITE_ARGS=${WRITE_ARGS:-}
 TIGHTEN_ARGS=${TIGHTEN_ARGS:-}
+# metadata dirs build_auto_noise.py reads, the build's and the noise download
+AUTO_NOISE_DIRS=${AUTO_NOISE_DIRS:-"$CACOPHONY_DIR /data/audio-data/cacophony-noise/"}
+AUTO_NOISE_ARGS=${AUTO_NOISE_ARGS:-"--per-recording 1 --birdnet-conf 0.05"}
+# ${..-} so CACOPHONY_SPLIT_FILE="" asks for a fresh split
+CACOPHONY_SPLIT_FILE=${CACOPHONY_SPLIT_FILE-$CACOPHONY_OUT/training-data/training-split.json}
+REBUILD_AUTO_NOISE=${REBUILD_AUTO_NOISE:-}
 WRITE_DRY_RUN=${WRITE_DRY_RUN:-}
 # weights to start training from, default none (an imagenet base model)
 TRAIN_WEIGHTS=${TRAIN_WEIGHTS:-}
@@ -70,6 +93,8 @@ PROBE_CSV=tier1-probe-$NAME.csv
 CACOPHONY_PROBE_CSV=cacophony-flags-$NAME.csv
 BEST_CSV=tier1-best-windows-$NAME.csv
 COMPARE_CSV=tier1-best-windows-vs-rms-$NAME.csv
+# report only, how the new windows differ from the confirmed-tracks there now
+VS_CONFIRMED_CSV=tier1-best-windows-vs-confirmed-$NAME.csv
 for f in "$PROBE_CSV" "$CACOPHONY_PROBE_CSV" "$TIER1_FLAGS" "$CACOPHONY_FLAGS" \
     ${TRAIN_WEIGHTS:+"$TRAIN_WEIGHTS"}; do
     if [[ ! -f "$f" ]]; then
@@ -111,6 +136,9 @@ run best-windows "Best windows of $PROBE_CSV into $BEST_CSV" \
     python3 best_windows.py "$PROBE_CSV" --out "$BEST_CSV"
 run compare "Comparing $BEST_CSV with the best rms windows into $COMPARE_CSV" \
     python3 compare_best_windows.py "$BEST_CSV" --out "$COMPARE_CSV"
+# before write_best_windows.py replaces them, nothing reads this csv
+run compare-confirmed "Report: comparing $BEST_CSV with the current confirmed-tracks into $VS_CONFIRMED_CSV" \
+    python3 compare_best_windows.py "$BEST_CSV" --out "$VS_CONFIRMED_CSV" --confirmed
 # shellcheck disable=SC2086 # WRITE_ARGS is split into arguments on purpose
 run write-dry-run "Counting what would be written to $TIER1_DIR" \
     python3 write_best_windows.py "$COMPARE_CSV" "${LABEL_ARGS[@]}" --dry-run \
@@ -134,12 +162,40 @@ run tighten "Writing tightened confirmed tracks into $CACOPHONY_DIR" \
 run tier1-build "Building tier1 with confirmed tracks into $TIER1_OUT" \
     python3 build.py -d "$TIER1_DIR" --best-segment --confirmed-tracks \
     --perch-flags "$TIER1_FLAGS" $BUILD_ARGS "$TIER1_OUT"
+# the last build's split, copied as the build writes a new training-split.json
+# over it
+SPLIT_ARGS=()
+if [[ -n "$CACOPHONY_SPLIT_FILE" && -f "$CACOPHONY_SPLIT_FILE" ]]; then
+    cp "$CACOPHONY_SPLIT_FILE" "$LOG_DIR/cacophony-split-before.json"
+    SPLIT_ARGS=(--split-file "$LOG_DIR/cacophony-split-before.json")
+    echo "Reusing the cacophony split $CACOPHONY_SPLIT_FILE" \
+        "(copied to $LOG_DIR/cacophony-split-before.json)"
+else
+    echo "No cacophony split file, making a fresh split and rebuilding auto noise"
+    REBUILD_AUTO_NOISE=1
+fi
+AUTO_NOISE_OUT=$CACOPHONY_OUT/training-data/auto-noise
+if ! compgen -G "$AUTO_NOISE_OUT/train/*.tfrecord" > /dev/null; then
+    echo "No auto noise records in $AUTO_NOISE_OUT/train, they'll be built"
+    REBUILD_AUTO_NOISE=1
+fi
 # noise only samples go to training-data/noise/<split>, train's --noise-dirs
 # uses it
 # shellcheck disable=SC2086
 run cacophony-build "Building cacophony with confirmed tracks into $CACOPHONY_OUT" \
     python3 build.py -d "$CACOPHONY_DIR" --confirmed-tracks \
-    --perch-flags "$CACOPHONY_FLAGS" $BUILD_ARGS "$CACOPHONY_OUT"
+    --perch-flags "$CACOPHONY_FLAGS" "${SPLIT_ARGS[@]}" $BUILD_ARGS "$CACOPHONY_OUT"
+if [[ -n "$REBUILD_AUTO_NOISE" ]]; then
+    # auto noise follows the split (no noise from a validation / test site in
+    # train), a new split needs new records
+    # shellcheck disable=SC2086 # AUTO_NOISE_DIRS and AUTO_NOISE_ARGS are split on purpose
+    run auto-noise "Building auto noise for the split into $AUTO_NOISE_OUT" \
+        python3 scripts/build_auto_noise.py "$CACOPHONY_OUT/training-data" \
+        -d $AUTO_NOISE_DIRS $AUTO_NOISE_ARGS
+else
+    echo "==== Same cacophony split, keeping the auto noise records in $AUTO_NOISE_OUT" \
+        "(REBUILD_AUTO_NOISE=1 to rebuild)"
+fi
 
 TRAIN_LOG=logs/$TRAIN_NAME.txt
 echo "==== $(date '+%F %T') Training $TRAIN_NAME, log $TRAIN_LOG"
@@ -148,7 +204,7 @@ if [[ -n "$TRAIN_WEIGHTS" ]]; then
     WEIGHT_ARGS=(-w "$TRAIN_WEIGHTS")
 fi
 ./train.sh "${WEIGHT_ARGS[@]}" --lr 1e-4 \
-    --epochs 25 --patience 25 "$TRAIN_NAME" \
+    --epochs 25 --patience 5 "$TRAIN_NAME" \
     --bird-mix-prob 0.5 --mixup-mode union-fixed --mixup-db-range -12 -6 \
     --noise-bank --noise-share --backup --add-noise-label --auto-noise-fraction 0.3 \
     --no-mix-labels kokako3 morepo2 \

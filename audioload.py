@@ -53,7 +53,19 @@ def load_audio(file, sr=None, mono=True):
     native_sr, channels = ffprobe(file)
     result = subprocess.run(
         # the first audio stream, as probed
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(file), "-map", "0:a:0", "-f", "s16le", "-"],
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            str(file),
+            "-map",
+            "0:a:0",
+            "-f",
+            "s16le",
+            "-",
+        ],
         capture_output=True,
     )
     if result.returncode != 0:

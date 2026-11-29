@@ -44,6 +44,13 @@ Primary window:
   - a track with no rms window (not tightened) is copied as is
 Secondaries that aren't --labels are never placed.
 
+From a compare_best_windows.py --confirmed csv (re-tightening with a newer
+model) the earlier confirmed window takes the rms window's place in the rules
+above and keeps its source. A primary the earlier model dropped gets the
+probe's window if the probe keeps it now (was_dropped), else stays dropped
+(still_dropped). Secondaries placed again, newly placed or moved are placed at
+the probe's window, ones no longer placed aren't confirmed.
+
     python3 write_best_windows.py tier1-best-windows-vs-rms.csv \
         --labels labels.txt --dry-run
 """
@@ -62,6 +69,14 @@ CONFIRMED_KEY = "confirmed-tracks"
 OLD_KEYS = ["filtered-tracks"]
 # copied from the original track to its confirmed tracks
 COPY_KEYS = ["offset_start", "offset_end", "minFreq", "maxFreq"]
+# compare_best_windows.py categories of secondaries the probe places, the
+# --confirmed ones too
+PLACED_SECONDARY = {
+    "new_secondary",
+    "secondary_same",
+    "secondary_moved",
+    "secondary_new",
+}
 
 
 def parse_labels(value):
@@ -112,14 +127,21 @@ def primary_window(r, args):
     source = r.get("source")
     rms = None
     if num(r.get("rms_start")) is not None:
+        # with a --confirmed csv the baseline is the earlier confirmed window,
+        # it keeps that window's source
+        baseline_source = r.get("baseline_source")
         rms = (
             (num(r["rms_start"]), num(r["rms_end"])),
-            "rms",
+            baseline_source if isinstance(baseline_source, str) else "rms",
             num(r.get("rms_probe_score")),
         )
     best = None
     if r.get("keep") and num(r.get("best_start")) is not None:
-        best = ((num(r["best_start"]), num(r["best_end"])), source, num(r["best_score"]))
+        best = (
+            (num(r["best_start"]), num(r["best_end"])),
+            source,
+            num(r["best_score"]),
+        )
     if args.labels is not None and r["tag"] not in args.labels:
         return rms, "not a model label"
     if category == "same":
@@ -138,6 +160,10 @@ def primary_window(r, args):
         return None, "dropped"
     if category == "rms_filtered" and best is not None:
         return best, "rms_filtered_probe"
+    if category == "was_dropped" and best is not None:
+        return best, "was_dropped_probe"
+    if category == "still_dropped":
+        return None, "dropped"
     if rms is None and best is not None:
         # not tightened, the probe's window keeps it to one 3s track
         return best, f"{category}_probe"
@@ -195,7 +221,9 @@ def write_file(job):
             counts["track not scored, copied"] += 1
             continue
         primary_row = next((r for r in track_rows if r["tag_type"] == "primary"), None)
-        secondary_rows = {r["tag"]: r for r in track_rows if r["tag_type"] == "secondary"}
+        secondary_rows = {
+            r["tag"]: r for r in track_rows if r["tag_type"] == "secondary"
+        }
 
         original.pop("primary_starts", None)
         original.pop("secondary_starts", None)
@@ -223,7 +251,13 @@ def write_file(job):
 
         window, source, score = None, "original", None
         if primary_row is not None:
-            if num(primary_row.get("rms_start")) is not None and "best_start" not in original:
+            # best_start is the rms window, a --confirmed csv's rms_start is the
+            # earlier confirmed window instead
+            if (
+                num(primary_row.get("rms_start")) is not None
+                and "best_start" not in original
+                and primary_row.get("baseline") != "confirmed"
+            ):
                 original["best_start"] = num(primary_row["rms_start"])
                 original["best_end"] = num(primary_row["rms_end"])
                 counts["best_start added to Tracks"] += 1
@@ -244,7 +278,7 @@ def write_file(job):
             r = secondary_rows.get(to_label(tag["what"])) if tag.get("what") else None
             placed = (
                 r is not None
-                and r["category"] == "new_secondary"
+                and r["category"] in PLACED_SECONDARY
                 and num(r.get("best_start")) is not None
                 and (args.labels is None or r["tag"] in args.labels)
             )

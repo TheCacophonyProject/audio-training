@@ -645,8 +645,7 @@ class Recording:
                 self.id,
                 self,
                 tighten=(
-                    (config.tighten_tracks if config is not None else True)
-                    and use_rms
+                    (config.tighten_tracks if config is not None else True) and use_rms
                 ),
                 filter_rms=(
                     (config.filter_rms if config is not None else True) and use_rms

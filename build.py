@@ -853,9 +853,10 @@ def filter_bird_windows(dataset, args):
             # with --confirmed-tracks the recording's tracks are its confirmed
             # tracks, so judge those, their ids are the dataset's track ids
             clip_meta = clip.metadata
-            if getattr(args, "confirmed_tracks", False) and clip_meta.get(
-                CONFIRMED_KEY
-            ) is not None:
+            if (
+                getattr(args, "confirmed_tracks", False)
+                and clip_meta.get(CONFIRMED_KEY) is not None
+            ):
                 clip_meta = dict(clip_meta, Tracks=clip_meta[CONFIRMED_KEY])
             # only the window rows are needed
             for _ in track_results(

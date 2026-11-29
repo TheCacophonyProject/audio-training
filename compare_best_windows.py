@@ -16,10 +16,30 @@ Per tag of every track in the best_windows csv, one of:
   new_secondary   a secondary tag the probe places, gets no window now
   secondary_dropped  a secondary tag the probe doesn't place
 
+With --confirmed the baseline is each track's window in "confirmed-tracks"
+(written by write_best_windows.py from an earlier model) rather than its best
+rms window, for re-tightening with a newer model. The rms_* columns then hold
+the confirmed window (baseline says which, baseline_source the confirmed
+track's source) so write_best_windows.py works the same on either. Primaries
+are categorised as above, with
+  was_dropped   no confirmed track (an earlier model dropped it), the probe
+                keeps it now
+  still_dropped no confirmed track and the probe's best is under --min-score
+and a confirmed track at full length (source original, or copied unscored)
+counts as no_rms. Secondaries are
+  secondary_same / secondary_moved  confirmed before, placed again sharing at
+                least / less than --same-overlap with it
+  secondary_new     not confirmed before, placed now
+  secondary_lost    confirmed before, not placed now
+  secondary_dropped not confirmed before or now
+Files without "confirmed-tracks" fall back to the rms baseline.
+
 Needs the tier1 metadata the csv points at (the file column), so run it where
 that is:
     python3 compare_best_windows.py tier1-best-windows-spectv12AutoNoiseClean.csv \
         --out tier1-best-windows-vs-rms.csv
+    python3 compare_best_windows.py tier1-best-windows-<newer model>.csv \
+        --confirmed --out tier1-best-windows-vs-confirmed.csv
 """
 
 import argparse
@@ -41,6 +61,23 @@ CATEGORIES = [
     "no_rms_dropped",
     "new_secondary",
     "secondary_dropped",
+    "was_dropped",
+    "still_dropped",
+    "secondary_same",
+    "secondary_moved",
+    "secondary_new",
+    "secondary_lost",
+]
+CONFIRMED_KEY = "confirmed-tracks"
+# the earlier model's window and the probe's are both 3s, so these primaries
+# changed window or were kept / dropped differently
+CHANGED = [
+    "moved",
+    "now_dropped",
+    "rms_filtered",
+    "no_rms",
+    "no_rms_dropped",
+    "was_dropped",
 ]
 
 
@@ -59,8 +96,81 @@ def overlap(a_start, a_end, b_start, b_end):
     return max(0.0, min(a_end, b_end) - max(a_start, b_start))
 
 
+def confirmed_windows(meta):
+    """From "confirmed-tracks": {track id: primary} where primary is
+    (start, end, source), (None, None, source) for one kept at full length, and
+    {track id: {label: (start, end)}} for every confirmed tag (primary track
+    secondaries and own secondary tracks). Labels are relabelled the same as
+    best_windows' tags"""
+    from birdsconfig import RELABEL_MAP
+    from utils import get_ebird_id, get_label_to_ebird_map
+
+    ebird_map = get_label_to_ebird_map()
+
+    def to_label(what):
+        ebird_id = get_ebird_id(what, ebird_map)
+        return RELABEL_MAP.get(ebird_id, ebird_id)
+
+    primaries = {}
+    tags = defaultdict(dict)
+    for t in meta.get(CONFIRMED_KEY) or []:
+        # copied unscored tracks have no source_track, they're their own
+        source_track = str(t.get("source_track", t.get("id")))
+        source = t.get("source")
+        full_length = source in (None, "original")
+        window = (None, None) if full_length else (t["start"], t["end"])
+        if str(t.get("id")) == source_track:
+            primaries[source_track] = (*window, source)
+        for tag in t.get("tags", []):
+            if tag.get("what") and not full_length:
+                tags[source_track].setdefault(to_label(tag["what"]), window)
+    return primaries, tags
+
+
+def compare_confirmed(r, out, primaries, tags):
+    """Fills out from the confirmed baseline, see the top"""
+    track_id = str(r["track_id"])
+    keep = bool(r["keep"])
+    out["baseline"] = "confirmed"
+    if r["tag_type"] == "secondary":
+        before = tags.get(track_id, {}).get(r["tag"])
+        if before is None:
+            out["category"] = "secondary_new" if keep else "secondary_dropped"
+            return
+        out["rms_start"], out["rms_end"] = round(before[0], 2), round(before[1], 2)
+        if not keep:
+            out["category"] = "secondary_lost"
+            return
+        shared = overlap(*before, float(r["best_start"]), float(r["best_end"]))
+        out["shared"] = round(shared, 2)
+        out["category"] = (
+            "secondary_same" if shared >= r["same_overlap"] else "secondary_moved"
+        )
+        return
+    primary = primaries.get(track_id)
+    if primary is None:
+        out["category"] = "was_dropped" if keep else "still_dropped"
+        return
+    start, end, source = primary
+    out["baseline_source"] = source or "copied"
+    if start is None:
+        out["category"] = "no_rms" if keep else "no_rms_dropped"
+        return
+    out["rms_start"], out["rms_end"] = round(start, 2), round(end, 2)
+    windows = window_scores(r.get("window_scores"))
+    if windows:
+        nearest = max(windows, key=lambda w: overlap(w[0], w[1], start, end))
+        out["rms_probe_score"] = nearest[2]
+    if not keep:
+        out["category"] = "now_dropped"
+        return
+    shared = overlap(start, end, float(r["best_start"]), float(r["best_end"]))
+    out["shared"] = round(shared, 2)
+    out["category"] = "same" if shared >= r["same_overlap"] else "moved"
+
+
 def compare_file(job):
-    txt, rows, segment_length = job
+    txt, rows, segment_length, use_confirmed = job
     from audiodataset import Track
 
     try:
@@ -69,6 +179,15 @@ def compare_file(job):
     except (OSError, json.JSONDecodeError) as e:
         logging.warning("Can't read %s %s", txt, e)
         return []
+    if use_confirmed and CONFIRMED_KEY in meta:
+        primaries, tags = confirmed_windows(meta)
+        results = []
+        for r in rows:
+            out = dict(r)
+            out.update(rms_start="", rms_end="", rms_filtered="", rms_probe_score="")
+            compare_confirmed(r, out, primaries, tags)
+            results.append(out)
+        return results
     tracks = {
         str(t.get("id")): t
         for t in meta.get("Tracks") or []
@@ -100,6 +219,7 @@ def compare_file(job):
         rms = rms_by_track[track_id]
         out = dict(r)
         out.update(rms_start="", rms_end="", rms_filtered="", rms_probe_score="")
+        out["baseline"] = "rms"
         if rms is None:
             out["category"] = "missing_track"
             results.append(out)
@@ -152,6 +272,12 @@ def main():
         default=2.0,
         help="Seconds the two windows must share to count as the same",
     )
+    parser.add_argument(
+        "--confirmed",
+        action="store_true",
+        help='Compare with each track\'s "confirmed-tracks" window (an earlier '
+        "write_best_windows.py run) instead of its best rms window",
+    )
     parser.add_argument("--segment-length", type=float, default=3)
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
@@ -178,7 +304,10 @@ def main():
     by_file = defaultdict(list)
     for r in bw.to_dict("records"):
         by_file[r["file"]].append(r)
-    jobs = [(txt, rows, args.segment_length) for txt, rows in by_file.items()]
+    jobs = [
+        (txt, rows, args.segment_length, args.confirmed)
+        for txt, rows in by_file.items()
+    ]
     logging.info("Comparing %s tags in %s files", len(bw), len(jobs))
 
     results = []
@@ -190,6 +319,14 @@ def main():
             if i % 20000 == 0:
                 logging.info("%s / %s files", i, len(jobs))
     df = pd.DataFrame(results)
+    if args.confirmed:
+        fell_back = (df.baseline == "rms").sum()
+        if fell_back:
+            logging.warning(
+                "%s tags are in files without %s, compared with rms instead",
+                fell_back,
+                CONFIRMED_KEY,
+            )
     for c in ("rms_start", "rms_end", "rms_probe_score", "best_score"):
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df.drop(columns=["same_overlap"]).to_csv(args.out, index=False)
@@ -202,15 +339,12 @@ def main():
         columns=[c for c in CATEGORIES + ["missing_track"] if c in counts.columns]
     )
     counts.insert(0, "tags", counts.sum(axis=1))
-    both = counts.get("same", 0) + counts.get("moved", 0)
+    none = pd.Series(0, index=counts.index)
+    both = counts.get("same", none) + counts.get("moved", none)
     counts["moved_%"] = (100 * counts.get("moved", 0) / both.where(both > 0)).round(1)
     primary = df[df.tag_type == "primary"]
-    changed = primary.category.isin(
-        ["moved", "now_dropped", "rms_filtered", "no_rms", "no_rms_dropped"]
-    )
-    counts["primary_changed_%"] = (
-        100 * changed.groupby(primary.tag).mean()
-    ).round(1)
+    changed = primary.category.isin(CHANGED)
+    counts["primary_changed_%"] = (100 * changed.groupby(primary.tag).mean()).round(1)
     moved = df[df.category == "moved"]
     counts["moved_score_rms"] = moved.groupby("tag").rms_probe_score.median().round(2)
     counts["moved_score_best"] = moved.groupby("tag").best_score.median().round(2)

@@ -48,16 +48,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("flags", help="perchembed --analyse flags csv")
     parser.add_argument("out", help="csv of proposed segments")
+    parser.add_argument("--labels", nargs="+", help="Only these labels, default all")
     parser.add_argument(
-        "--labels", nargs="+", help="Only these labels, default all"
-    )
-    parser.add_argument(
-        "--keep-labels", nargs="+", default=["comred", "nezpig2"],
+        "--keep-labels",
+        nargs="+",
+        default=["comred", "nezpig2"],
         help="Tracks with any of these labels are kept whole",
     )
     parser.add_argument("--min-prob", type=float, default=0.4)
     parser.add_argument(
-        "--min-windows", type=int, default=2,
+        "--min-windows",
+        type=int,
+        default=2,
         help="Only tighten tracks with at least this many windows, shorter are kept whole",
     )
     args = parser.parse_args()
@@ -89,26 +91,41 @@ def main():
         intervals = []
         for _, t in g.groupby("track_id"):
             if len(t) < args.min_windows or t.keep_whole.iloc[0]:
-                intervals.append((t.track_start.iloc[0], t.track_end.iloc[0], "original", None))
+                intervals.append(
+                    (t.track_start.iloc[0], t.track_end.iloc[0], "original", None)
+                )
                 continue
             for _, w in t[t.probe_own_prob >= args.min_prob].iterrows():
                 intervals.append(
-                    (max(w.window_start, w.track_start), min(w.window_end, w.track_end),
-                     "tightened", w.probe_own_prob)
+                    (
+                        max(w.window_start, w.track_start),
+                        min(w.window_end, w.track_end),
+                        "tightened",
+                        w.probe_own_prob,
+                    )
                 )
         segments = merge((s, e) for s, e, _, _ in intervals)
         if not segments:
             rows.append(
-                dict(base, start="", end="", source="discarded",
-                     max_prob=round(g.probe_own_prob.max(), 3))
+                dict(
+                    base,
+                    start="",
+                    end="",
+                    source="discarded",
+                    max_prob=round(g.probe_own_prob.max(), 3),
+                )
             )
         for s, e in segments:
             inside = [i for i in intervals if i[0] < e and i[1] > s]
             probs = [p for *_, p in inside if p is not None]
             rows.append(
-                dict(base, start=round(s, 2), end=round(e, 2),
-                     source=";".join(sorted({i[2] for i in inside})),
-                     max_prob=round(max(probs), 3) if probs else "")
+                dict(
+                    base,
+                    start=round(s, 2),
+                    end=round(e, 2),
+                    source=";".join(sorted({i[2] for i in inside})),
+                    max_prob=round(max(probs), 3) if probs else "",
+                )
             )
     out = pd.DataFrame(rows)
     out.to_csv(args.out, index=False)
