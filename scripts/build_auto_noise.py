@@ -12,6 +12,14 @@ Then each of its samples is dropped if a birdnet bird detection of at least
 --birdnet-conf overlaps it. Recordings without birdnet results are skipped
 unless --allow-no-birdnet.
 
+With --signal-check a sample is also dropped if identifytracks.signal_noise
+finds a call-like signal in it: a box inside --signal-freq, at least
+--signal-min-length long and --signal-min-strength dB above the background.
+BirdNET misses faint and NZ-only calls, and these are the samples that teach
+the model that a quiet bird is noise. Saved signals (addtracks.py,
+signal_version 2) are used, otherwise they're computed from the audio, about a
+second per recording. --signal-csv lists the dropped samples to listen to.
+
 Then --per-recording (default 1) random samples are kept per recording so a
 few recordings with lots of noise tracks don't dominate.
 
@@ -32,7 +40,10 @@ python3 scripts/build_auto_noise.py -d /data/audio-data/cacophony /data/new-nois
 """
 
 import argparse
+import contextlib
 import copy
+import csv
+import io
 import json
 import logging
 import random
@@ -40,6 +51,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import audioread.ffdec
+import librosa
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -49,6 +62,7 @@ from audiodataset import AudioDataset, Config, Recording, load_metadata  # noqa:
 from audiowriter import create_tf_records  # noqa: E402
 from birdnetcompare import detection_taxon, load_taxonomy  # noqa: E402
 from birdsconfig import RELABEL_MAP  # noqa: E402
+from identifytracks import get_end, signal_noise  # noqa: E402
 from utils import prefixed_id, split_key  # noqa: E402
 
 AUTO_DIR = "auto-noise"
@@ -123,6 +137,40 @@ def auto_tracks(meta, min_confidence, counts):
     return keep
 
 
+def recording_signals(rec):
+    """[start, end, min freq, max freq, strength] boxes from
+    identifytracks.signal_noise, the saved ones (addtracks.py) if they have
+    strengths, otherwise computed the same way addtracks does"""
+    meta = rec.metadata
+    if meta.get("signal_version", 0) >= 2 and meta.get("signal") is not None:
+        return meta["signal"]
+    # librosa.load(file) gives strange results on some m4a, same as audiowriter
+    aro = audioread.ffdec.FFmpegAudioFile(str(rec.filename))
+    y, sr = librosa.load(aro, sr=None)
+    aro.close()
+    end = get_end(y, sr)
+    # signal_noise prints every signal
+    with contextlib.redirect_stdout(io.StringIO()):
+        signals, _ = signal_noise(y[: int(sr * end)], sr)
+    return [s.to_array(decimals=2) for s in signals]
+
+
+def call_signals(signals, freq, min_length, min_strength):
+    """The boxes that look like a call rather than noise: inside the bird
+    frequency range, long enough not to be a speck and well above background.
+    Wind and static are usually broadband, high or long and steady, so mostly
+    fail the frequency check"""
+    return [
+        s
+        for s in signals
+        if s[2] >= freq[0]
+        and s[3] <= freq[1]
+        and s[1] - s[0] >= min_length
+        and len(s) > 4
+        and s[4] >= min_strength
+    ]
+
+
 def print_counts(counts, splits):
     """counts grouped by the section before the colon, in pipeline order"""
     order = ["recordings", "tracks", "automatic noise tracks", *splits]
@@ -188,6 +236,23 @@ def main():
         default=1,
         help="Random samples kept per recording after the birdnet check, 0 for all",
     )
+    p.add_argument(
+        "--signal-check",
+        action="store_true",
+        help="Drop samples with a call-like signal_noise signal, see the top",
+    )
+    p.add_argument(
+        "--signal-freq",
+        type=float,
+        nargs=2,
+        default=[500, 10000],
+        help="A call's box must be inside this range, Hz",
+    )
+    p.add_argument("--signal-min-length", type=float, default=0.5, help="Seconds")
+    p.add_argument(
+        "--signal-min-strength", type=float, default=18, help="dB above background"
+    )
+    p.add_argument("--signal-csv", help="Write the samples the signal check drops")
     p.add_argument("--max-samples", type=int, help="Most samples per split, random")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--dry-run", action="store_true", help="Only print counts")
@@ -254,13 +319,17 @@ def main():
             "split)"
         )
 
+    signal_rows = []
+
     def filter_samples(ds):
-        """Makes the samples, drops those birdnet hears a bird in and keeps
-        --per-recording random ones per recording. Returns the number dropped
-        for a bird"""
+        """Makes the samples, drops those birdnet hears a bird in and, with
+        --signal-check, those with a call-like signal, then keeps
+        --per-recording random ones per recording. Returns the numbers dropped
+        for a bird and for a signal"""
         ds.load_samples()
         keep = []
         with_bird = 0
+        with_signal = 0
         for rec in ds.recs.values():
             # the recording's bird detections once, not per sample
             birds = [
@@ -275,11 +344,42 @@ def main():
                 if not any(start < s.end and end > s.start for start, end in birds)
             ]
             with_bird += len(rec.samples) - len(ok)
+            if a.signal_check and ok:
+                calls = call_signals(
+                    recording_signals(rec),
+                    a.signal_freq,
+                    a.signal_min_length,
+                    a.signal_min_strength,
+                )
+                clean = []
+                for s in ok:
+                    hits = [c for c in calls if c[0] < s.end and c[1] > s.start]
+                    if not hits:
+                        clean.append(s)
+                        continue
+                    best = max(hits, key=lambda c: c[4])
+                    signal_rows.append(
+                        dict(
+                            split=ds.name,
+                            recording_id=rec.id,
+                            file=str(rec.filename),
+                            sample_start=round(s.start, 2),
+                            sample_end=round(s.end, 2),
+                            signals=len(hits),
+                            signal_start=best[0],
+                            signal_end=best[1],
+                            signal_min_freq=best[2],
+                            signal_max_freq=best[3],
+                            signal_strength=best[4],
+                        )
+                    )
+                with_signal += len(ok) - len(clean)
+                ok = clean
             if a.per_recording and len(ok) > a.per_recording:
                 ok = random.sample(ok, a.per_recording)
             keep.extend(ok)
         keep_only(ds, keep)
-        return with_bird
+        return with_bird, with_signal
 
     def keep_only(ds, keep):
         keep_ids = {id(s) for s in keep}
@@ -316,7 +416,16 @@ def main():
         counts[f"{target.name}: automatic noise tracks"] += len(meta["Tracks"])
 
     for name, ds in [*datasets.items(), ("new", new_ds)]:
-        counts[f"{name}: samples birdnet hears a bird in, dropped"] = filter_samples(ds)
+        with_bird, with_signal = filter_samples(ds)
+        counts[f"{name}: samples birdnet hears a bird in, dropped"] = with_bird
+        if a.signal_check:
+            counts[f"{name}: samples with a call-like signal, dropped"] = with_signal
+    if a.signal_csv and signal_rows:
+        with open(a.signal_csv, "w", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=list(signal_rows[0]))
+            writer.writeheader()
+            writer.writerows(signal_rows)
+        print("Wrote", len(signal_rows), "signal dropped samples to", a.signal_csv)
     new_samples = {id(s) for s in new_ds.samples}
     if new_ds.samples:
         # build.py's split, counting what the split file and --test-devices
