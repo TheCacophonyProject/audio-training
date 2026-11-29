@@ -1093,136 +1093,136 @@ def signal_noise(file, hop_length=281):
     noise = []
     return signals, noise, spectrogram, frames, end
 
-
-def add_rms_meta(dir, analyse=False):
-    func = process_rms
-    if analyse:
-        func = analyze_rms
-    meta_files = dir.glob("**/*.txt")
-    meta_files = list(meta_files)
-    meta_files.sort()
-    with Pool(processes=8) as pool:
-        [0 for x in pool.imap_unordered(func, meta_files, chunksize=8)]
-
-
-def analyze_rms(metadata_file):
-    from birdsconfig import ALL_BIRDS
-
-    try:
-        metadata_file = metadata_file.with_suffix(".txt")
-        if metadata_file.exists():
-            with metadata_file.open("r") as f:
-                # add in some metadata stats
-                meta = json.load(f)
-        else:
-            logging.error("No metadata for %s", metadata_file)
-    except:
-        logging.error("Failed to load meta ", exc_info=True)
-        return
-    tracks = meta.get("Tracks", [])
-
-    MIN_STDDEV_PERCENT = 0.15
-    rms_thresh = 0.00001
-    rms_height = 0.001
-    for t in tracks:
-        track = Track(t, None, 0, None)
-        upper_rms = t["upper_rms"]
-
-        upper_peaks, _ = scipy.signal.find_peaks(
-            upper_rms, threshold=rms_thresh / 10, height=rms_height / 10, width=2
-        )
-        bird_tag = False
-        if len(track.human_tags) == 0:
-            continue
-        for tag in track.human_tags:
-            if tag in ALL_BIRDS:
-                bird_tag = True
-        if bird_tag:
-            rms = t["bird_rms"]
-            noise_rms = t["noise_rms"]
-
-            rms = t["bird_rms"]
-            logging.info("Using bird for %s", track.human_tags)
-        else:
-            rms = t["noise_rms"]
-            noise_rms = t["bird_rms"]
-
-            logging.info("Using noise for %s", track.human_tags)
-        rms = np.array(rms)
-
-        rms_peaks, rms_meta = scipy.signal.find_peaks(
-            rms, threshold=rms_thresh, height=rms_height, width=2
-        )
-        noise_peaks, noise_meta = scipy.signal.find_peaks(
-            noise_rms, threshold=rms_thresh, height=rms_height, width=2
-        )
-        remove_rms_noise(rms, rms_peaks, rms_meta, noise_peaks, noise_meta, upper_peaks)
-        std_dev = np.std(rms)
-        mean = np.mean(rms)
-        percent_of_mean = std_dev / mean
-        logging.info("Std dev percent is %s", percent_of_mean, std_dev)
-        if percent_of_mean < MIN_STDDEV_PERCENT:
-            logging.error(
-                "RMS below std %s for rec %s track at %s - %s id %s",
-                std_dev,
-                meta["id"],
-                track.start,
-                track.end,
-                track.id,
-            )
-        best_offset, sum = best_rms(rms)
-        logging.error(
-            "For rec %s track at %s - %s id %s best rms track is %s",
-            meta["id"],
-            track.start,
-            track.end,
-            track.id,
-            round(best_offset * 281 / 48000, 2),
-        )
+# USE addtracks.py
+# def add_rms_meta(dir, analyse=False):
+#     func = process_rms
+#     if analyse:
+#         func = analyze_rms
+#     meta_files = dir.glob("**/*.txt")
+#     meta_files = list(meta_files)
+#     meta_files.sort()
+#     with Pool(processes=8) as pool:
+#         [0 for x in pool.imap_unordered(func, meta_files, chunksize=8)]
 
 
-def process_rms(metadata_file, tier1=False):
+# def analyze_rms(metadata_file):
+#     from birdsconfig import ALL_BIRDS
 
-    try:
-        metadata_file = metadata_file.with_suffix(".txt")
-        if metadata_file.exists():
-            with metadata_file.open("r") as f:
-                # add in some metadata stats
-                meta = json.load(f)
-        else:
-            meta = {}
-        file = metadata_file.with_suffix(".m4a")
-        if not file.exists():
-            file = metadata_file.with_suffix(".wav")
-        if not file.exists():
-            file = metadata_file.with_suffix(".mp3")
-        if not file.exists():
-            file = metadata_file.with_suffix(".flac")
-        if not file.exists():
-            logging.info("Not recording for %s", metadata_file)
-            return
+#     try:
+#         metadata_file = metadata_file.with_suffix(".txt")
+#         if metadata_file.exists():
+#             with metadata_file.open("r") as f:
+#                 # add in some metadata stats
+#                 meta = json.load(f)
+#         else:
+#             logging.error("No metadata for %s", metadata_file)
+#     except:
+#         logging.error("Failed to load meta ", exc_info=True)
+#         return
+#     tracks = meta.get("Tracks", [])
 
-        # do per track so can be more precise with the frequencies?
-        tracks = meta.get("Tracks", [])
-        if meta.get("rms_version", 0) >= RMS_VERSION:
-            return
-        y, sr = load_recording(file)
-        logging.info("Calcing %s", file)
+#     MIN_STDDEV_PERCENT = 0.15
+#     rms_thresh = 0.00001
+#     rms_height = 0.001
+#     for t in tracks:
+#         track = Track(t, None, 0, None)
+#         upper_rms = t["upper_rms"]
 
-        add_rms_data_to_tracks(y, sr, tracks)
-        meta["file"] = str(file)
-        meta["rms_version"] = RMS_VERSION
+#         upper_peaks, _ = scipy.signal.find_peaks(
+#             upper_rms, threshold=rms_thresh / 10, height=rms_height / 10, width=2
+#         )
+#         bird_tag = False
+#         if len(track.human_tags) == 0:
+#             continue
+#         for tag in track.human_tags:
+#             if tag in ALL_BIRDS:
+#                 bird_tag = True
+#         if bird_tag:
+#             rms = t["bird_rms"]
+#             noise_rms = t["noise_rms"]
 
-        with metadata_file.open("w") as f:
-            json.dump(
-                meta,
-                f,
-                indent=4,
-            )
-        logging.info("Updated %s", metadata_file)
-    except:
-        logging.error("Error processing %s", metadata_file, exc_info=True)
-    return
+#             rms = t["bird_rms"]
+#             logging.info("Using bird for %s", track.human_tags)
+#         else:
+#             rms = t["noise_rms"]
+#             noise_rms = t["bird_rms"]
+
+#             logging.info("Using noise for %s", track.human_tags)
+#         rms = np.array(rms)
+
+#         rms_peaks, rms_meta = scipy.signal.find_peaks(
+#             rms, threshold=rms_thresh, height=rms_height, width=2
+#         )
+#         noise_peaks, noise_meta = scipy.signal.find_peaks(
+#             noise_rms, threshold=rms_thresh, height=rms_height, width=2
+#         )
+#         remove_rms_noise(rms, rms_peaks, rms_meta, noise_peaks, noise_meta, upper_peaks)
+#         std_dev = np.std(rms)
+#         mean = np.mean(rms)
+#         percent_of_mean = std_dev / mean
+#         logging.info("Std dev percent is %s", percent_of_mean, std_dev)
+#         if percent_of_mean < MIN_STDDEV_PERCENT:
+#             logging.error(
+#                 "RMS below std %s for rec %s track at %s - %s id %s",
+#                 std_dev,
+#                 meta["id"],
+#                 track.start,
+#                 track.end,
+#                 track.id,
+#             )
+#         best_offset, sum = best_rms(rms)
+#         logging.error(
+#             "For rec %s track at %s - %s id %s best rms track is %s",
+#             meta["id"],
+#             track.start,
+#             track.end,
+#             track.id,
+#             round(best_offset * 281 / 48000, 2),
+#         )
+
+
+# def process_rms(metadata_file, tier1=False):
+
+#     try:
+#         metadata_file = metadata_file.with_suffix(".txt")
+#         if metadata_file.exists():
+#             with metadata_file.open("r") as f:
+#                 # add in some metadata stats
+#                 meta = json.load(f)
+#         else:
+#             meta = {}
+#         file = metadata_file.with_suffix(".m4a")
+#         if not file.exists():
+#             file = metadata_file.with_suffix(".wav")
+#         if not file.exists():
+#             file = metadata_file.with_suffix(".mp3")
+#         if not file.exists():
+#             file = metadata_file.with_suffix(".flac")
+#         if not file.exists():
+#             logging.info("Not recording for %s", metadata_file)
+#             return
+
+#         # do per track so can be more precise with the frequencies?
+#         tracks = meta.get("Tracks", [])
+#         if meta.get("rms_version", 0) >= RMS_VERSION:
+#             return
+#         y, sr = load_recording(file)
+#         logging.info("Calcing %s", file)
+
+#         add_rms_data_to_tracks(y, sr, tracks)
+#         meta["file"] = str(file)
+#         meta["rms_version"] = RMS_VERSION
+
+#         with metadata_file.open("w") as f:
+#             json.dump(
+#                 meta,
+#                 f,
+#                 indent=4,
+#             )
+#         logging.info("Updated %s", metadata_file)
+#     except:
+#         logging.error("Error processing %s", metadata_file, exc_info=True)
+#     return
 
 
 # 1.1 adds strength, mean db above background, as a 5th value of each signal
@@ -1231,120 +1231,120 @@ SIGNAL_VERSION = 1.1
 from rmsdata import RMS_VERSION, MAX_TRACK_RMS_RANGE, add_rms_data_to_tracks
 
 
-def add_signal_meta(dir):
+# def add_signal_meta(dir):
 
-    test_labels = [
-        "bellbird",
-        "bird",
-        "fantail",
-        "morepork",
-        "noise",
-        "human",
-        "grey warbler",
-        "insect",
-        "kiwi",
-        "magpie",
-        "tui",
-        "house sparrow",
-        "blackbird",
-        "sparrow",
-        "song thrush",
-        "whistler",
-        "rooster",
-        "silvereye",
-        "norfolk silvereye",
-        "australian magpie",
-        "new zealand fantail",
-        "banded dotterel",
-        "australasian bittern",
-    ]
-    tier1_data = True
-    if tier1_data:
-        ebird_labels = set()
-        with open("eBird_taxonomy_v2024.csv") as f:
-            for line in f:
-                split_l = line.split(",")
-                if (
-                    split_l[1].lower() in test_labels
-                    or split_l[9].lower() in test_labels
-                    or "kiwi" in split_l[1]
-                ):
-                    ebird_labels.add(split_l[2])
-        # 1/0
-        # ebird_map = {}
-        with open("classes.csv", newline="") as csvfile:
-            dreader = csv.reader(csvfile, delimiter=",", quotechar="|")
-            i = -1
-            for row in dreader:
-                i += 1
-                if i == 0:
-                    continue
-                # ebird = (common, extra)
-                if (
-                    row[1].lower() in test_labels
-                    or row[4].lower() in test_labels
-                    or "kiwi" in row[1].lower()
-                ):
-                    ebird_labels.add(row[2])
-        print("Only running on ", ebird_labels)
-        meta_files = []
-        folders = ["Train_001", "Train_002"]
-        for folder in folders:
-            audio_dir = dir / folder / "train_audio"
-            for lbl in ebird_labels:
-                lbl_dir = audio_dir / lbl
-                meta_files.extend(lbl_dir.glob("**/*.flac"))
-    else:
-        meta_files = dir.glob("**/*.txt")
+#     test_labels = [
+#         "bellbird",
+#         "bird",
+#         "fantail",
+#         "morepork",
+#         "noise",
+#         "human",
+#         "grey warbler",
+#         "insect",
+#         "kiwi",
+#         "magpie",
+#         "tui",
+#         "house sparrow",
+#         "blackbird",
+#         "sparrow",
+#         "song thrush",
+#         "whistler",
+#         "rooster",
+#         "silvereye",
+#         "norfolk silvereye",
+#         "australian magpie",
+#         "new zealand fantail",
+#         "banded dotterel",
+#         "australasian bittern",
+#     ]
+#     tier1_data = True
+#     if tier1_data:
+#         ebird_labels = set()
+#         with open("eBird_taxonomy_v2024.csv") as f:
+#             for line in f:
+#                 split_l = line.split(",")
+#                 if (
+#                     split_l[1].lower() in test_labels
+#                     or split_l[9].lower() in test_labels
+#                     or "kiwi" in split_l[1]
+#                 ):
+#                     ebird_labels.add(split_l[2])
+#         # 1/0
+#         # ebird_map = {}
+#         with open("classes.csv", newline="") as csvfile:
+#             dreader = csv.reader(csvfile, delimiter=",", quotechar="|")
+#             i = -1
+#             for row in dreader:
+#                 i += 1
+#                 if i == 0:
+#                     continue
+#                 # ebird = (common, extra)
+#                 if (
+#                     row[1].lower() in test_labels
+#                     or row[4].lower() in test_labels
+#                     or "kiwi" in row[1].lower()
+#                 ):
+#                     ebird_labels.add(row[2])
+#         print("Only running on ", ebird_labels)
+#         meta_files = []
+#         folders = ["Train_001", "Train_002"]
+#         for folder in folders:
+#             audio_dir = dir / folder / "train_audio"
+#             for lbl in ebird_labels:
+#                 lbl_dir = audio_dir / lbl
+#                 meta_files.extend(lbl_dir.glob("**/*.flac"))
+#     else:
+#         meta_files = dir.glob("**/*.txt")
 
-    with Pool(processes=8) as pool:
-        [0 for x in pool.imap_unordered(process_signal, meta_files, chunksize=8)]
+#     with Pool(processes=8) as pool:
+#         [0 for x in pool.imap_unordered(process_signal, meta_files, chunksize=8)]
 
 
-def process_signal(metadata_file):
-    try:
-        metadata_file = metadata_file.with_suffix(".txt")
-        if metadata_file.exists():
-            with metadata_file.open("r") as f:
-                # add in some metadata stats
-                meta = json.load(f)
-        else:
-            meta = {}
-        if meta.get("signal", None) is not None:
-            print("Zeroing existing signal")
-            meta["signal"] = None
-            # print("Already have signal data")
-            # return
-        file = metadata_file.with_suffix(".m4a")
-        if not file.exists():
-            file = metadata_file.with_suffix(".wav")
-        if not file.exists():
-            file = metadata_file.with_suffix(".mp3")
-        if not file.exists():
-            file = metadata_file.with_suffix(".flac")
-        if not file.exists():
-            logging.info("Not recording for %s", metadata_file)
-            return
+# def process_signal(metadata_file):
+#     try:
+#         metadata_file = metadata_file.with_suffix(".txt")
+#         if metadata_file.exists():
+#             with metadata_file.open("r") as f:
+#                 # add in some metadata stats
+#                 meta = json.load(f)
+#         else:
+#             meta = {}
+#         if meta.get("signal", None) is not None:
+#             print("Zeroing existing signal")
+#             meta["signal"] = None
+#             # print("Already have signal data")
+#             # return
+#         file = metadata_file.with_suffix(".m4a")
+#         if not file.exists():
+#             file = metadata_file.with_suffix(".wav")
+#         if not file.exists():
+#             file = metadata_file.with_suffix(".mp3")
+#         if not file.exists():
+#             file = metadata_file.with_suffix(".flac")
+#         if not file.exists():
+#             logging.info("Not recording for %s", metadata_file)
+#             return
 
-        logging.info("Calcing %s", file)
-        signals, noise, _, _, end = signal_noise(file)
+#         logging.info("Calcing %s", file)
+#         signals, noise, _, _, end = signal_noise(file)
 
-        signals = [s.to_array(decimals=2) for s in signals]
-        meta["file"] = str(file)
-        meta["signal"] = signals
-        meta["noise"] = noise
-        meta["rec_end"] = end
-        meta["signal_version"] = SIGNAL_VERSION
-        with metadata_file.open("w") as f:
-            json.dump(
-                meta,
-                f,
-                indent=4,
-            )
-        logging.info("Updated %s", metadata_file)
-    except:
-        logging.error("Error processing %s", metadata_file, exc_info=True)
-    return
+#         signals = [s.to_array(decimals=2) for s in signals]
+#         meta["file"] = str(file)
+#         meta["signal"] = signals
+#         meta["noise"] = noise
+#         meta["rec_end"] = end
+#         meta["signal_version"] = SIGNAL_VERSION
+#         with metadata_file.open("w") as f:
+#             json.dump(
+#                 meta,
+#                 f,
+#                 indent=4,
+#             )
+#         logging.info("Updated %s", metadata_file)
+#     except:
+#         logging.error("Error processing %s", metadata_file, exc_info=True)
+#     return
 
 
 def generate_tracks_master(dir):
