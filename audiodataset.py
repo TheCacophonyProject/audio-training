@@ -1421,6 +1421,15 @@ class Track:
 
     def add_tag(self, tag):
         text_label = tag.get("what")
+        if not text_label:
+            # some downloaded tags have no what, they say nothing about the track
+            logging.warning(
+                "Skipping tag with no what on track %s rec %s: %s",
+                self.id,
+                self.rec.id if self.rec is not None else "",
+                tag,
+            )
+            return
         ebird_id = get_ebird_id(text_label, labels_to_ebird_map)
 
         original = ebird_id
