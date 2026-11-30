@@ -204,6 +204,8 @@ if ! compgen -G "$AUTO_NOISE_OUT/train/*.tfrecord" > /dev/null; then
     echo "No auto noise records in $AUTO_NOISE_OUT/train, they'll be built"
     REBUILD_AUTO_NOISE=1
 fi
+
+REBUILD_AUTO_NOISE=1
 # noise only samples go to training-data/noise/<split>, train's --noise-dirs
 # uses it
 # shellcheck disable=SC2086
