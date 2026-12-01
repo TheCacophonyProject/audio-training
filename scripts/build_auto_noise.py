@@ -8,8 +8,10 @@ A track is used when:
   - Master's noise confidence is at least --min-confidence
   - it doesn't overlap a track that has any non noise tag (human or
     automatic) or no tags
-Then each of its samples is dropped if a birdnet bird detection of at least
---birdnet-conf overlaps it. Recordings without birdnet results are skipped
+Then each of its samples is dropped if any birdnet detection of at least
+--birdnet-conf overlaps it. BirdNET 3.0's classes are all animals (birds,
+insects, frogs, mammals e.g. cattle ...) apart from a few trees, which it can
+only hear as wind in their leaves, so those (BIRDNET_PLANTS) are left as noise. Recordings without birdnet results are skipped
 unless --allow-no-birdnet.
 
 With --signal-check a sample is also dropped if identifytracks.signal_noise
@@ -58,7 +60,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import build  # noqa: E402
 from audiodataset import AudioDataset, Config, Recording, load_metadata  # noqa: E402
 from audiowriter import create_tf_records  # noqa: E402
-from birdnetcompare import detection_taxon, load_taxonomy  # noqa: E402
 from birdsconfig import RELABEL_MAP  # noqa: E402
 from utils import prefixed_id, split_key  # noqa: E402
 
@@ -72,6 +73,16 @@ AUDIO_EXT = (".m4a", ".wav", ".mp3", ".flac")
 # used as automatic noise
 NOISY_BIRD_LABELS = {"chirping_birds", "forest", "rainforest"}
 
+
+# BirdNET 3.0's plant classes (scientific names), wind in their leaves is noise
+BIRDNET_PLANTS = {
+    "Fagus grandifolia",
+    "Populus tremuloides",
+    "Quercus montana",
+    "Quercus rubra",
+    "Tsuga canadensis",
+    "Vaccinium floribundum",
+}
 
 KIND_NAMES = {
     "auto": "automatic noise, candidates",
@@ -280,9 +291,6 @@ def main():
     ]
     rec_split = {str(r): name for name, recs in split.items() for r in recs}
 
-    taxonomy = load_taxonomy(
-        Path(__file__).resolve().parent.parent / "eBird_taxonomy_v2024.csv"
-    )
     datasets = {name: AudioDataset(name, config) for name in split}
     counts = Counter()
     # a split key (site / device) in more than one split goes to the preferred
@@ -336,7 +344,7 @@ def main():
 
     def filter_samples(ds):
         """Makes the samples, drops those whose window overlaps a non noise
-        track of the recording, those birdnet hears a bird in and, with
+        track of the recording, those birdnet hears anything in and, with
         --signal-check, those with a call-like signal, then keeps
         --per-recording random ones per recording. Returns the numbers dropped
         for a non noise track, a bird, a signal and recordings without
@@ -348,12 +356,13 @@ def main():
         no_signals = 0
         near_track = 0
         for rec in ds.recs.values():
-            # the recording's bird detections once, not per sample
+            # the recording's birdnet detections once, not per sample. Any
+            # animal, not only birds, e.g. cattle in a Master noise track
             birds = [
                 (d["start"], d["end"])
                 for d in rec.metadata.get("birdnet") or []
                 if d["confidence"] >= a.birdnet_conf
-                and detection_taxon(d, taxonomy) is not None
+                and d.get("scientific_name") not in BIRDNET_PLANTS
             ]
             # a sample is a fixed length window around its track, so a short
             # noise track's sample can reach into a neighbouring bird or person
@@ -450,7 +459,7 @@ def main():
     for name, ds in [*datasets.items(), ("new", new_ds)]:
         near_track, with_bird, with_signal, no_signals = filter_samples(ds)
         counts[f"{name}: samples overlapping a non noise track, dropped"] = near_track
-        counts[f"{name}: samples birdnet hears a bird in, dropped"] = with_bird
+        counts[f"{name}: samples birdnet hears something in, dropped"] = with_bird
         if a.signal_check:
             counts[f"{name}: samples with a call-like signal, dropped"] = with_signal
             counts[f"{name}: recordings without saved signals, skipped"] = no_signals
