@@ -205,12 +205,44 @@ def split_large_bins(samples, rec_by_id):
         return
     for s in samples:
         if s.bin_id in large:
-            rec = rec_by_id[s.rec_id]
-            when = rec.metadata.get("rec_datetime") or rec.metadata.get(
-                "recordingDateTime"
-            )
-            day = recording_day(when) if when else ""
-            s.bin_id = f"{s.bin_id}-rec:{s.rec_id}-day:{day}"
+            s.bin_id = recording_day_bin(s, rec_by_id)
+
+
+def recording_day_bin(sample, rec_by_id):
+    """The sample's bin split by its recording and day, as split_large_bins
+    does"""
+    rec = rec_by_id[sample.rec_id]
+    when = rec.metadata.get("rec_datetime") or rec.metadata.get("recordingDateTime")
+    day = recording_day(when) if when else ""
+    return f"{sample.bin_id}-rec:{sample.rec_id}-day:{day}"
+
+
+def rebin_split_bins(datasets, rest):
+    """A split file only has recording ids, so a bin split_large_bins spread
+    over the sets when it was made comes back as one bin in several sets.
+    Re-bins those bins' samples by recording and day, in the sets and in rest
+    (the recordings still to split), so each set keeps the file's recordings
+    and no bin is in two sets"""
+    where = {}
+    for d in datasets:
+        for s in d.samples:
+            where.setdefault(s.bin_id, set()).add(d.name)
+    shared = {b for b, names in where.items() if len(names) > 1}
+    if not shared:
+        return
+    logging.info(
+        "Re-binning %s bins the split file has in several sets by recording and "
+        "day, e.g. %s",
+        len(shared),
+        sorted(shared)[:10],
+    )
+    rec_by_id = dict(rest.recs)
+    for d in datasets:
+        rec_by_id.update(d.recs)
+    for samples in [d.samples for d in datasets] + [rest.samples]:
+        for s in samples:
+            if s.bin_id in shared:
+                s.bin_id = recording_day_bin(s, rec_by_id)
 
 
 def split_randomly(dataset, datasets=None, test_clips=[], no_test=False):
@@ -1293,6 +1325,7 @@ def main():
             # add in some metadata stats
             meta = json.load(t)
         datasets = split_by_file(dataset, meta)
+        rebin_split_bins(datasets, dataset)
         # else:
         logging.info("Remaining samples")
         dataset.print_sample_counts()

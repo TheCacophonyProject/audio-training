@@ -815,3 +815,45 @@ class GroupByTrackTest(unittest.TestCase):
                 ([1.0, 0.0], [0.8, 0.1]),
             ],
         )
+
+
+class SplitFileBinsTest(unittest.TestCase):
+    """A split file from a build that spread a large station over the sets
+    (split_large_bins) puts that station's recordings back in several sets"""
+
+    def setUp(self):
+        logging.disable(logging.CRITICAL)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        logging.disable(logging.NOTSET)
+
+    def test_station_in_two_sets(self):
+        files = {}
+        for i, day in enumerate(["2024-01-01", "2024-01-02", "2024-01-03"]):
+            meta = clip_meta(i, [track(i, "silvereye", 0, 5)])
+            meta["stationId"] = 7
+            meta["recordingDateTime"] = f"{day}T05:00:00"
+            files[f"r{i}"] = meta
+        write_dir(self.dir, files)
+        with mock.patch.object(ad.Track, "tighten_track", fake_tighten):
+            dataset = load(self.dir, False)
+        ids = sorted(dataset.recs)
+        # rec 2 isn't in the file, e.g. downloaded since
+        split = {"recs": {"train": [ids[0]], "validation": [ids[1]], "test": []}}
+        datasets = build.split_by_file(dataset, split)
+        with self.assertRaises(ValueError):
+            build.validate_datasets(datasets)
+        build.rebin_split_bins(datasets, dataset)
+        build.validate_datasets(datasets)
+        # each recording keeps the file's set
+        self.assertEqual(list(datasets[0].recs), [ids[0]])
+        self.assertEqual(list(datasets[1].recs), [ids[1]])
+        bins = {s.bin_id for d in datasets for s in d.samples}
+        self.assertTrue(all("-rec:" in b for b in bins))
+        # the one still to split is re-binned too, so it can go anywhere
+        self.assertTrue(all("-rec:" in s.bin_id for s in dataset.samples))
+        datasets = build.split_randomly(dataset, datasets=datasets)
+        build.validate_datasets(datasets)
