@@ -16,9 +16,11 @@ With --signal-check a sample is also dropped if identifytracks.signal_noise
 finds a call-like signal in it: a box inside --signal-freq, at least
 --signal-min-length long and --signal-min-strength dB above the background.
 BirdNET misses faint and NZ-only calls, and these are the samples that teach
-the model that a quiet bird is noise. Saved signals (addtracks.py,
-signal_version 2) are used, otherwise they're computed from the audio, about a
-second per recording. --signal-csv lists the dropped samples to listen to.
+the model that a quiet bird is noise. The saved signals (addtracks.py,
+signal_version 2, with strengths) are used, a recording without them is
+skipped, none of its samples are used (run addtracks.py --no-birdnet
+--no-perch --no-cacophony on it first). --signal-csv lists the dropped samples
+to listen to.
 
 Then --per-recording (default 1) random samples are kept per recording so a
 few recordings with lots of noise tracks don't dominate.
@@ -40,10 +42,8 @@ python3 scripts/build_auto_noise.py -d /data/audio-data/cacophony /data/new-nois
 """
 
 import argparse
-import contextlib
 import copy
 import csv
-import io
 import json
 import logging
 import random
@@ -51,8 +51,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-import audioread.ffdec
-import librosa
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -62,7 +60,6 @@ from audiodataset import AudioDataset, Config, Recording, load_metadata  # noqa:
 from audiowriter import create_tf_records  # noqa: E402
 from birdnetcompare import detection_taxon, load_taxonomy  # noqa: E402
 from birdsconfig import RELABEL_MAP  # noqa: E402
-from identifytracks import get_end, signal_noise  # noqa: E402
 from utils import prefixed_id, split_key  # noqa: E402
 
 AUTO_DIR = "auto-noise"
@@ -116,6 +113,23 @@ def overlaps(a, b):
     return a["start"] < b["end"] and b["start"] < a["end"]
 
 
+# the spans of a recording's non noise tracks, kept in the candidate metadata so
+# each sample's window can be checked against them
+BLOCKED_KEY = "auto_noise_blocked"
+
+
+def non_noise_spans(meta, min_confidence):
+    """(start, end) of every track that isn't noise (anything but automatic or
+    human noise: human tagged birds and people, Master not noise, untagged, an
+    automatic morepork, low confidence Master noise)"""
+    tracks = meta.get("Tracks") or meta.get("tracks") or []
+    return [
+        (float(t.get("start", 0)), float(t.get("end", 0)))
+        for t in tracks
+        if track_kind(t, min_confidence) not in ("auto", "noise")
+    ]
+
+
 def auto_tracks(meta, min_confidence, counts):
     tracks = meta.get("Tracks") or meta.get("tracks") or []
     kinds = [track_kind(t, min_confidence) for t in tracks]
@@ -139,20 +153,12 @@ def auto_tracks(meta, min_confidence, counts):
 
 def recording_signals(rec):
     """[start, end, min freq, max freq, strength] boxes from
-    identifytracks.signal_noise, the saved ones (addtracks.py) if they have
-    strengths, otherwise computed the same way addtracks does"""
+    identifytracks.signal_noise saved by addtracks.py, None if the recording
+    has none with strengths (signal_version 2)"""
     meta = rec.metadata
     if meta.get("signal_version", 0) >= 2 and meta.get("signal") is not None:
         return meta["signal"]
-    # librosa.load(file) gives strange results on some m4a, same as audiowriter
-    aro = audioread.ffdec.FFmpegAudioFile(str(rec.filename))
-    y, sr = librosa.load(aro, sr=None)
-    aro.close()
-    end = get_end(y, sr)
-    # signal_noise prints every signal
-    with contextlib.redirect_stdout(io.StringIO()):
-        signals, _ = signal_noise(y[: int(sr * end)], sr)
-    return [s.to_array(decimals=2) for s in signals]
+    return None
 
 
 def call_signals(signals, freq, min_length, min_strength):
@@ -189,6 +195,11 @@ def load_config(meta):
     for k, v in meta.items():
         if k in config.__dict__:
             setattr(config, k, v)
+    # a build with --confirmed-tracks saves confirmed_tracks, then Recording
+    # uses a recording's confirmed-tracks in place of its Tracks, which would
+    # throw away the automatic noise tracks chosen here and use its human
+    # tagged tracks (people, birds) instead
+    config.confirmed_tracks = False
     return config
 
 
@@ -304,8 +315,10 @@ def main():
         if "birdnet" not in meta and not a.allow_no_birdnet:
             counts["automatic noise tracks: no birdnet results, dropped"] += len(tracks)
             continue
+        blocked = non_noise_spans(meta, a.min_confidence)
         meta = dict(meta)
         meta["Tracks"] = tracks
+        meta[BLOCKED_KEY] = blocked
         meta.pop("tracks", None)
         candidates.append((f, meta, name, key))
 
@@ -322,14 +335,18 @@ def main():
     signal_rows = []
 
     def filter_samples(ds):
-        """Makes the samples, drops those birdnet hears a bird in and, with
+        """Makes the samples, drops those whose window overlaps a non noise
+        track of the recording, those birdnet hears a bird in and, with
         --signal-check, those with a call-like signal, then keeps
         --per-recording random ones per recording. Returns the numbers dropped
-        for a bird and for a signal"""
+        for a non noise track, a bird, a signal and recordings without
+        signals"""
         ds.load_samples()
         keep = []
         with_bird = 0
         with_signal = 0
+        no_signals = 0
+        near_track = 0
         for rec in ds.recs.values():
             # the recording's bird detections once, not per sample
             birds = [
@@ -338,15 +355,30 @@ def main():
                 if d["confidence"] >= a.birdnet_conf
                 and detection_taxon(d, taxonomy) is not None
             ]
-            ok = [
+            # a sample is a fixed length window around its track, so a short
+            # noise track's sample can reach into a neighbouring bird or person
+            # the track itself doesn't overlap
+            blocked = rec.metadata.get(BLOCKED_KEY) or []
+            samples = [
                 s
                 for s in rec.samples
+                if not any(start < s.end and end > s.start for start, end in blocked)
+            ]
+            near_track += len(rec.samples) - len(samples)
+            ok = [
+                s
+                for s in samples
                 if not any(start < s.end and end > s.start for start, end in birds)
             ]
-            with_bird += len(rec.samples) - len(ok)
+            with_bird += len(samples) - len(ok)
             if a.signal_check and ok:
+                signals = recording_signals(rec)
+                if signals is None:
+                    # can't be checked so isn't used
+                    no_signals += 1
+                    continue
                 calls = call_signals(
-                    recording_signals(rec),
+                    signals,
                     a.signal_freq,
                     a.signal_min_length,
                     a.signal_min_strength,
@@ -379,7 +411,7 @@ def main():
                 ok = random.sample(ok, a.per_recording)
             keep.extend(ok)
         keep_only(ds, keep)
-        return with_bird, with_signal
+        return near_track, with_bird, with_signal, no_signals
 
     def keep_only(ds, keep):
         keep_ids = {id(s) for s in keep}
@@ -416,10 +448,12 @@ def main():
         counts[f"{target.name}: automatic noise tracks"] += len(meta["Tracks"])
 
     for name, ds in [*datasets.items(), ("new", new_ds)]:
-        with_bird, with_signal = filter_samples(ds)
+        near_track, with_bird, with_signal, no_signals = filter_samples(ds)
+        counts[f"{name}: samples overlapping a non noise track, dropped"] = near_track
         counts[f"{name}: samples birdnet hears a bird in, dropped"] = with_bird
         if a.signal_check:
             counts[f"{name}: samples with a call-like signal, dropped"] = with_signal
+            counts[f"{name}: recordings without saved signals, skipped"] = no_signals
     if a.signal_csv and signal_rows:
         with open(a.signal_csv, "w", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=list(signal_rows[0]))
