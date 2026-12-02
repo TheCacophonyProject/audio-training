@@ -1850,6 +1850,7 @@ def multi_confusion_single(
     model_name=None,
     threshold=0.5,
     split_secondary=False,
+    calibration=False,
 ):
     """Save multi label confusion matrices at threshold, at
     thresholds_per_label ({label: threshold}, missing labels use threshold)
@@ -1862,11 +1863,22 @@ def multi_confusion_single(
     secondary is only tracks with secondary labels, with those as the true
     labels and the track's primary labels left out
 
+    With calibration also saves per label calibration curves of the track
+    predictions, see save_calibration
+
     Uses the mean prediction per track, so dataset must be loaded with
     load_all_y (y[4] is the track id)
     """
     filename = Path(filename)
     predictions = group_by_track(dataset, predict_dataset(model, dataset))
+    if calibration:
+        save_calibration(
+            predictions[0],
+            predictions[1],
+            labels,
+            filename.parent / f"{filename.name}-calibration",
+            soft=predictions[2],
+        )
     label_thresholds = np.array(
         [
             thresholds_per_label.get(l, threshold)
@@ -2044,6 +2056,84 @@ def save_multi_confusion(
         logging.info("Saving confusion to %s", cm_path.with_suffix(".png"))
         plt.savefig(cm_path.with_suffix(".png"), format="png")
         plt.close(figure)
+
+
+def save_calibration(true_categories, y_pred, labels, filename, soft=None, bins=10):
+    """Per label calibration (reliability) curves: predictions are put in
+    bins equal width bins and each bin's mean prediction is compared with the
+    fraction of its tracks that really have the label. Soft labels are left
+    out, like in the confusions.
+
+    Saves filename.csv with a row per label and bin, filename-summary.csv with
+    each label's expected calibration error (count weighted mean of
+    |fraction true - mean prediction|), Brier score and positives, and
+    filename.png with a curve per label
+    """
+    filename = Path(filename)
+    edges = np.linspace(0, 1, bins + 1)
+    num_labels = y_pred.shape[1]
+    rows, summary = [], []
+    for i in range(num_labels):
+        label = labels[i]
+        use = np.ones(len(y_pred), dtype=bool)
+        if soft is not None:
+            use = soft[:, i] == 0
+        probs = y_pred[use, i]
+        true = true_categories[use, i] > 0
+        if len(probs) == 0:
+            continue
+        # the last bin includes 1.0
+        index = np.clip(np.digitize(probs, edges[1:-1]), 0, bins - 1)
+        ece = 0.0
+        curve = []
+        for b in range(bins):
+            in_bin = index == b
+            count = int(in_bin.sum())
+            if count == 0:
+                continue
+            mean_pred = float(probs[in_bin].mean())
+            frac_true = float(true[in_bin].mean())
+            ece += count / len(probs) * abs(frac_true - mean_pred)
+            curve.append((mean_pred, frac_true, count))
+            rows.append(
+                (label, edges[b], edges[b + 1], count, int(true[in_bin].sum()), mean_pred, frac_true)
+            )
+        brier = float(np.mean((probs - true) ** 2))
+        summary.append((label, int(true.sum()), len(probs), ece, brier, curve))
+
+    with open(filename.with_suffix(".csv"), "w") as f:
+        f.write("label,bin_low,bin_high,tracks,positives,mean_prediction,fraction_true\n")
+        for label, lo, hi, count, pos, mean_pred, frac in rows:
+            f.write(f"{label},{lo:.2f},{hi:.2f},{count},{pos},{mean_pred:.4f},{frac:.4f}\n")
+    summary_file = filename.parent / f"{filename.name}-summary.csv"
+    with open(summary_file, "w") as f:
+        f.write("label,positives,tracks,ece,brier\n")
+        for label, pos, count, ece, brier, _ in sorted(summary, key=lambda r: -r[3]):
+            f.write(f"{label},{pos},{count},{ece:.4f},{brier:.4f}\n")
+
+    # only labels with positives have a curve worth plotting
+    plotted = [r for r in summary if r[1] > 0]
+    if plotted:
+        cols = 6
+        grid_rows = math.ceil(len(plotted) / cols)
+        figure, axes = plt.subplots(
+            grid_rows, cols, figsize=(cols * 3, grid_rows * 3), squeeze=False
+        )
+        for ax in axes.flat:
+            ax.axis("off")
+        for ax, (label, pos, count, ece, brier, curve) in zip(axes.flat, plotted):
+            ax.axis("on")
+            ax.plot([0, 1], [0, 1], linestyle="--", color="grey", linewidth=1)
+            x, y, n = zip(*curve)
+            ax.plot(x, y, marker="o", markersize=3)
+            ax.set_xlim(0, 1)
+            ax.set_ylim(0, 1)
+            ax.set_title(f"{label} pos {pos} ece {ece:.2f}", fontsize=8)
+            ax.tick_params(labelsize=6)
+        figure.tight_layout()
+        plt.savefig(filename.with_suffix(".png"), format="png")
+        plt.close(figure)
+    logging.info("Saved calibration curves to %s", filename.with_suffix(".csv"))
 
 
 def save_soft_predictions(soft, y_pred, labels, prob_thresh, filename):
@@ -2803,6 +2893,7 @@ def main():
                             one_hot=not meta_data.get("only_features"),
                             model_name=model_name,
                             split_secondary=args.split_secondary,
+                            calibration=args.calibration,
                         )
                 else:
                     confusion(
@@ -3075,6 +3166,12 @@ def parse_args():
         action="store_true",
         help="With --confusion also save confusions of primary labels only and "
         "of secondary labels only",
+    )
+    parser.add_argument(
+        "--calibration",
+        action="store_true",
+        help="With --confusion also save per label calibration curves of the "
+        "track predictions (csv of bins, summary csv with ece and brier, png)",
     )
 
     parser.add_argument(
