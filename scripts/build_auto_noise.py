@@ -201,6 +201,33 @@ def print_counts(counts, splits):
             print(f"{k:{width}} {v:>8}")
 
 
+def write_samples_csv(path, datasets):
+    """A row per kept sample, the windows the auto noise records are made of"""
+    fields = ["split", "recording_id", "device_id", "file", "audio", "track_ids",
+              "start", "end"]
+    rows = 0
+    with open(path, "w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fields)
+        writer.writeheader()
+        for name, ds in datasets.items():
+            for rec in ds.recs.values():
+                for s in rec.samples:
+                    writer.writerow(
+                        dict(
+                            split=name,
+                            recording_id=rec.id,
+                            device_id=rec.metadata.get("deviceId", ""),
+                            file=str(Path(rec.filename).with_suffix(".txt")),
+                            audio=str(rec.filename),
+                            track_ids=" ".join(str(t) for t in s.track_ids or []),
+                            start=round(s.start, 2),
+                            end=round(s.end, 2),
+                        )
+                    )
+                    rows += 1
+    print("Wrote", rows, "samples to", path)
+
+
 def load_config(meta):
     config = Config()
     for k, v in meta.items():
@@ -276,6 +303,11 @@ def main():
     )
     p.add_argument("--signal-csv", help="Write the samples the signal check drops")
     p.add_argument("--max-samples", type=int, help="Most samples per split, random")
+    p.add_argument(
+        "--samples-csv",
+        help="Write every kept sample (split, recording, start, end), also with "
+        "--dry-run, e.g. for scripts/probe_auto_noise.py",
+    )
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--dry-run", action="store_true", help="Only print counts")
     a = p.parse_args()
@@ -488,6 +520,8 @@ def main():
         counts[f"{name}: new site bins"] = len({s.bin_id for s in from_new})
 
     print_counts(counts, [*datasets, "new"])
+    if a.samples_csv:
+        write_samples_csv(a.samples_csv, datasets)
     if a.dry_run:
         return
     out = training_dir / AUTO_DIR
