@@ -86,6 +86,10 @@ TIGHTEN_ARGS=${TIGHTEN_ARGS:-}
 # metadata dirs build_auto_noise.py reads, the build's and the noise download
 AUTO_NOISE_DIRS=${AUTO_NOISE_DIRS:-"$CACOPHONY_DIR /data/audio-data/cacophony-noise/"}
 AUTO_NOISE_ARGS=${AUTO_NOISE_ARGS:-"--per-recording 1 --birdnet-conf 0.05"}
+# probe_auto_noise.sh's scores, auto noise samples the probe says have a bird
+# or an insect are dropped (thresholds --probe-bird / --probe-insect in
+# AUTO_NOISE_ARGS, default 0.2 / 0.15), empty to not filter on the probe
+AUTO_NOISE_PROBE_CSV=${AUTO_NOISE_PROBE_CSV:-}
 # ${..-} so CACOPHONY_SPLIT_FILE="" asks for a fresh split
 CACOPHONY_SPLIT_FILE=${CACOPHONY_SPLIT_FILE-$CACOPHONY_OUT/training-data/training-split.json}
 REBUILD_AUTO_NOISE=${REBUILD_AUTO_NOISE:-}
@@ -217,7 +221,8 @@ if [[ -n "$REBUILD_AUTO_NOISE" ]]; then
     # shellcheck disable=SC2086 # AUTO_NOISE_DIRS and AUTO_NOISE_ARGS are split on purpose
     run auto-noise "Building auto noise for the split into $AUTO_NOISE_OUT" \
         python3 scripts/build_auto_noise.py "$CACOPHONY_OUT/training-data" \
-        -d $AUTO_NOISE_DIRS $AUTO_NOISE_ARGS
+        -d $AUTO_NOISE_DIRS $AUTO_NOISE_ARGS \
+        ${AUTO_NOISE_PROBE_CSV:+--probe-csv "$AUTO_NOISE_PROBE_CSV"}
 else
     echo "==== Same cacophony split, keeping the auto noise records in $AUTO_NOISE_OUT" \
         "(REBUILD_AUTO_NOISE=1 to rebuild)"

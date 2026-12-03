@@ -24,6 +24,13 @@ skipped, none of its samples are used (run addtracks.py --no-birdnet
 --no-perch --no-cacophony on it first). --signal-csv lists the dropped samples
 to listen to.
 
+With --probe-csv (scripts/probe_auto_noise.py's output, made from a
+--per-recording 0 --samples-csv run) a sample is also dropped if the probe's
+top bird score is at least --probe-bird or its insect score at least
+--probe-insect. Master tags most insects and many quiet birds as noise and
+birdnet doesn't know NZ crickets / weta. Samples the csv doesn't have (e.g.
+splits that weren't scored) are kept and counted.
+
 Then --per-recording (default 1) random samples are kept per recording so a
 few recordings with lots of noise tracks don't dominate.
 
@@ -201,6 +208,24 @@ def print_counts(counts, splits):
             print(f"{k:{width}} {v:>8}")
 
 
+def probe_key(recording_id, start):
+    return (str(recording_id), f"{float(start):.2f}")
+
+
+def load_probe_scores(path):
+    """{(recording id, sample start): (probe top bird score, probe insect
+    score)} from scripts/probe_auto_noise.py's csv"""
+    scores = {}
+    with open(path) as fh:
+        for r in csv.DictReader(fh):
+            scores[probe_key(r["recording_id"], r["start"])] = (
+                float(r["probe_bird_score"]),
+                float(r["probe_insect"]),
+            )
+    logging.info("Loaded probe scores of %s samples from %s", len(scores), path)
+    return scores
+
+
 def write_samples_csv(path, datasets):
     """A row per kept sample, the windows the auto noise records are made of"""
     fields = ["split", "recording_id", "device_id", "file", "audio", "track_ids",
@@ -304,6 +329,23 @@ def main():
     p.add_argument("--signal-csv", help="Write the samples the signal check drops")
     p.add_argument("--max-samples", type=int, help="Most samples per split, random")
     p.add_argument(
+        "--probe-csv",
+        help="scripts/probe_auto_noise.py output, drop samples the probe says "
+        "have a bird or an insect",
+    )
+    p.add_argument(
+        "--probe-bird",
+        type=float,
+        default=0.2,
+        help="With --probe-csv drop samples whose top probe bird score is at least this",
+    )
+    p.add_argument(
+        "--probe-insect",
+        type=float,
+        default=0.15,
+        help="With --probe-csv drop samples whose probe insect score is at least this",
+    )
+    p.add_argument(
         "--samples-csv",
         help="Write every kept sample (split, recording, start, end), also with "
         "--dry-run, e.g. for scripts/probe_auto_noise.py",
@@ -373,6 +415,7 @@ def main():
         )
 
     signal_rows = []
+    probe_scores = load_probe_scores(a.probe_csv) if a.probe_csv else None
 
     def filter_samples(ds):
         """Makes the samples, drops those whose window overlaps a non noise
@@ -412,6 +455,20 @@ def main():
                 if not any(start < s.end and end > s.start for start, end in birds)
             ]
             with_bird += len(samples) - len(ok)
+            if probe_scores is not None:
+                clean = []
+                for s in ok:
+                    scores = probe_scores.get(probe_key(rec.id, s.start))
+                    if scores is None:
+                        probe_counts["not in --probe-csv, kept"] += 1
+                        clean.append(s)
+                    elif scores[0] >= a.probe_bird:
+                        probe_counts["probe bird, dropped"] += 1
+                    elif scores[1] >= a.probe_insect:
+                        probe_counts["probe insect, dropped"] += 1
+                    else:
+                        clean.append(s)
+                ok = clean
             if a.signal_check and ok:
                 signals = recording_signals(rec)
                 if signals is None:
@@ -488,8 +545,12 @@ def main():
         target.add_recording(Recording(meta, audio, config, load_samples=False))
         counts[f"{target.name}: automatic noise tracks"] += len(meta["Tracks"])
 
+    probe_counts = Counter()
     for name, ds in [*datasets.items(), ("new", new_ds)]:
+        probe_counts.clear()
         near_track, with_bird, with_signal, no_signals = filter_samples(ds)
+        for k, v in probe_counts.items():
+            counts[f"{name}: samples {k}"] = v
         counts[f"{name}: samples overlapping a non noise track, dropped"] = near_track
         counts[f"{name}: samples birdnet hears something in, dropped"] = with_bird
         if a.signal_check:
