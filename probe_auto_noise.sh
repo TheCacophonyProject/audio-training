@@ -9,6 +9,8 @@
 # under that much load.
 #   ./probe_auto_noise.sh
 # Everything can be overridden, e.g. SPLITS="train validation test" ./probe_auto_noise.sh
+# An existing sample list is reused, RELIST=1 makes it again (e.g. after new
+# metadata or a different BIRDNET_CONF)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -32,11 +34,16 @@ for f in "$MODEL" "$PROBE"; do
     [[ -e $f ]] || { echo "Missing $f"; exit 1; }
 done
 
-echo "==== 1 listing every auto noise sample to $SAMPLES"
-# shellcheck disable=SC2086 # AUTO_NOISE_DIRS is split on purpose
-python3 scripts/build_auto_noise.py "$TRAINING_DIR" -d $AUTO_NOISE_DIRS \
-    --per-recording 0 --birdnet-conf "$BIRDNET_CONF" --dry-run \
-    --samples-csv "$SAMPLES" 2>&1 | tee "$OUT_DIR/build-auto-noise.log"
+if [[ -s $SAMPLES && -z ${RELIST:-} ]]; then
+    # the list only changes with the metadata or the build_auto_noise args
+    echo "==== 1 reusing the sample list $SAMPLES (RELIST=1 to make it again)"
+else
+    echo "==== 1 listing every auto noise sample to $SAMPLES"
+    # shellcheck disable=SC2086 # AUTO_NOISE_DIRS is split on purpose
+    python3 scripts/build_auto_noise.py "$TRAINING_DIR" -d $AUTO_NOISE_DIRS \
+        --per-recording 0 --birdnet-conf "$BIRDNET_CONF" --dry-run \
+        --samples-csv "$SAMPLES" 2>&1 | tee "$OUT_DIR/build-auto-noise.log"
+fi
 
 echo "==== 2 embedding and scoring them with $PROBE to $SCORES"
 SPLIT_ARGS=()
