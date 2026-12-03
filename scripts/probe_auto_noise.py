@@ -9,7 +9,8 @@ cacophony-embeddings/<model>/probe-combined.joblib). The model's own scores
 are kept too.
 
 Writes --out, a row per sample with the probe's insect, noise and top bird
-scores and the model's, and --out with .npz holding every probe score and the
+scores and the model's, and every probe score (probe_scores, as perchembed
+--analyse writes it), and --out with .npz holding every probe score and the
 embeddings of each sample, then prints how many samples are over each
 threshold.
 
@@ -214,6 +215,10 @@ def main():
                         model_noise=float(mp[m_noise]) if m_noise is not None else 0.0,
                         model_bird=mb,
                         model_bird_score=float(mbs),
+                        # every class, the same format as perchembed --analyse
+                        probe_scores=";".join(
+                            f"{label}:{p:.3f}" for label, p in zip(classes, pp)
+                        ),
                     )
                 )
             if len(out_rows) % 2000 < len(rows):
