@@ -6,6 +6,8 @@ import csv
 import json
 from utils import get_ebird_ids_to_labels
 from badwinner2 import MagTransform
+# registers MelSpectrogram, models with mel_in_model don't load without it
+import mellayer  # noqa: F401
 
 # Script used to prepare model for deployment
 
@@ -13,6 +15,32 @@ from badwinner2 import MagTransform
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("-w", "--weights", help="Weights to freeze in model")
+    parser.add_argument(
+        "--threshold-floor",
+        type=float,
+        default=0.25,
+        help="Lowest per label threshold, the validation thresholds "
+        "(original_thresholds) below this are raised to it in thresholds",
+    )
+    parser.add_argument(
+        "--bird-min-labels",
+        type=int,
+        default=2,
+        help="audio-analysis tags a track bird when no bird label passes its "
+        "threshold but at least this many bird labels score --bird-min-score, "
+        "0 for no bird rule",
+    )
+    parser.add_argument(
+        "--bird-min-score",
+        type=float,
+        default=0.2,
+        help="Score a bird label needs to count towards --bird-min-labels",
+    )
+    parser.add_argument(
+        "--name",
+        help="Model name for the metadata's name, audio-analysis reports "
+        "predictions under it, default keeps the training name",
+    )
     parser.add_argument("model", help="Model keras file")
     parser.add_argument("out_dir", help="Path to save to")
 
@@ -126,6 +154,20 @@ def main():
     with metadata_file.open("r") as f:
         meta = json.load(f)
     meta = format_metadata(meta)
+    # the per label thresholds audio-analysis uses, original_thresholds (the
+    # F1 best on the validation set) is left as training wrote it
+    original = meta.get("original_thresholds")
+    if original:
+        meta["threshold_floor"] = args.threshold_floor
+        meta["thresholds"] = {
+            label: max(t, args.threshold_floor) for label, t in original.items()
+        }
+        raised = {l: round(t, 2) for l, t in original.items() if t < args.threshold_floor}
+        print(f"Thresholds raised to {args.threshold_floor}: {raised}")
+    if args.name:
+        meta["name"] = args.name
+    meta["bird_min_labels"] = args.bird_min_labels
+    meta["bird_min_score"] = args.bird_min_score
 
     with open(args.out_dir / "metadata.txt", "w") as f:
         json.dump(meta, f, indent=4)
