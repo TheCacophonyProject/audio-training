@@ -5,10 +5,12 @@ RELABEL_MAP = {
     "x00458": "duck",
     "mallar3": "duck",
     "parshe1": "duck",
-    "domestic-chicken": "redjun1",
-    "chicken": "redjun1",
-    "hen": "redjun1",
-    "redjun": "redjun1",
+    # chickens are trained as rooster (one step only, so straight there)
+    "domestic-chicken": "rooster",
+    "chicken": "rooster",
+    "hen": "rooster",
+    "redjun": "rooster",
+    "redjun1": "rooster",
     "yeepen1": "litpen1",
     "yefpar3": "parake",
     "refpar4": "parake",
@@ -26,7 +28,8 @@ RELABEL_MAP = {
     "brncre": "pipipi1",
     "criros2": "rosella",
     "easros1": "rosella",
-    "litowl1": "morepo2",
+    # little owl isn't merged into morepork, it sounds different (a higher
+    # single "kiew") and isn't trained, its samples are negatives
     "grskiw1": "kiwi",
     "sobkiw2": "kiwi",
     "sobkiw1": "kiwi",
@@ -79,15 +82,18 @@ BIRD_TRAIN_LABELS = [
     "tui1",
     "y01193",
     "kokako3",
-    "litowl1",
     # all dotterels are merged into this (RELABEL_MAP)
     "rebdot1",
+    # all gulls (larus, rebgul1, blbgul1, kelgul, silgul2) are merged into this,
+    # about 39 train recordings so under the 50 set_specific_by_count needs.
+    # Without it gull calls were called morepork
+    "gull",
 ]
 from utils import get_all_birds
 
 ALL_BIRDS = get_all_birds()
 ALL_BIRDS.append("bird")
-# ALL_BIRDS.append("gull")
+ALL_BIRDS.append("gull")
 ALL_BIRDS.append("dove")
 ALL_BIRDS.append("kiwi")
 ALL_BIRDS.append("norfolk silkeye")
@@ -186,6 +192,9 @@ ANIMAL_LABELS = [
     # "monkey",
     "pig",
     "possum",
+    "brushtail possum",
+    "deer",
+    "goat",
     "rodent",
     "sheep",
 ]
@@ -204,6 +213,13 @@ HUMAN_LABELS = [
     "sneezing",
 ]
 
+
+# generic tags (not species codes) whose birds are all untrained here, kept as
+# negatives like untrained species (tfdataset.is_untrained_species)
+UNTRAINED_GROUPS = [
+    "dove",  # spotted dove, rock pigeon, barbary dove, kereru
+    "oyster1",  # oystercatcher sp.
+]
 
 EXTRA_LABELS = ["rooster", "frog", "insect", "human", "noise", "animal"]
 OTHER_LABELS = []

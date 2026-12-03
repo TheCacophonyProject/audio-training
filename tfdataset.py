@@ -24,6 +24,7 @@ from birdsconfig import (
     OTHER_LABELS,
     HUMAN_LABELS,
     NOISE_LABELS,
+    UNTRAINED_GROUPS,
 )
 
 BIRD_PATH = []
@@ -403,6 +404,48 @@ def filter_nan_samples(features):
     return tf.math.logical_not(has_nan)
 
 
+def cap_labels(dataset, labels, dist, combos, epoch_size, cap):
+    """Subsamples labels with more than cap training samples, afresh each
+    epoch (the filter is after the cache and shuffle) so every sample is still
+    used over the run. A sample is kept with the best chance of its labels,
+    min(1, cap / count), so one with a rarer label is always kept, and
+    samples with no label (noise only, untrained birds) and noise aren't
+    capped. Returns the dataset and the expected epoch size"""
+    keep = np.ones(len(labels), dtype=np.float32)
+    for i, label in enumerate(labels):
+        if label != "noise" and dist[i] > cap:
+            keep[i] = cap / dist[i]
+            logging.info(
+                "Capping %s at %s of %s samples, keeping %.1f%% each epoch",
+                label,
+                cap,
+                int(dist[i]),
+                100 * keep[i],
+            )
+
+    def keep_chance(key):
+        return max((keep[i] for i in key), default=1.0)
+
+    if combos:
+        expected = int(sum(count * keep_chance(key) for key, count in combos.items()))
+    else:
+        # no combinations, roughly as if each sample had one label
+        expected = int(epoch_size * float(np.sum(dist * keep) / max(np.sum(dist), 1)))
+    logging.info(
+        "Label cap %s, about %s of %s samples each epoch", cap, expected, epoch_size
+    )
+    keep_t = tf.constant(keep)
+
+    def keep_sample(x, y):
+        label = y[0] if isinstance(y, (tuple, list)) else y
+        positive = tf.cast(label, tf.float32) > 0
+        chance = tf.reduce_max(tf.where(positive, keep_t, 0.0))
+        chance = tf.where(tf.reduce_any(positive), chance, 1.0)
+        return tf.random.uniform([]) < chance
+
+    return dataset.filter(keep_sample), expected
+
+
 def get_distribution(dataset, num_labels, batched=True, one_hot=True, combos=None):
     """combos, if a dict is given, is filled with counts of each unique label
     combination keyed by a tuple of label indexes (one hot labels only)"""
@@ -544,9 +587,18 @@ def load_species_taxonomy():
 def is_untrained_species(tag, table_remap):
     """A specific bird species that isn't trained on, so samples of it can be
     negatives. Not excluded labels, generic tags (spuh, slash, hybrid, or
-    names like bird), or subspecies of a trained species"""
+    names like bird), or subspecies of a trained species. Also the generic
+    UNTRAINED_GROUPS, and tags relabelled to an untrained species (e.g.
+    domestic gragoo1 -> cangoo)"""
     if tag in EXCLUDED_LABELS:
         return False
+    if tag in UNTRAINED_GROUPS:
+        return True
+    target = RELABEL_MAP.get(tag)
+    if target is not None and target != tag:
+        return table_remap.get(target, -1) < 0 and is_untrained_species(
+            target, table_remap
+        )
     taxon = load_species_taxonomy().get(tag)
     if taxon is None:
         return False
@@ -723,6 +775,11 @@ def get_dataset(dir, labels, global_epoch=None, **args):
             )
             if no_mix_idx:
                 logging.info("Never bird mixing %s", args.get("no_mix_labels"))
+            if args.get("animal_noise_gain") and animal_index >= 0:
+                logging.info(
+                    "Animal clips get background noise gain %s",
+                    args.get("animal_noise_gain"),
+                )
             logging.info("Bird mixup of clips with no label %s", mix_negatives)
 
             def augment(b1, bn):
@@ -743,6 +800,11 @@ def get_dataset(dir, labels, global_epoch=None, **args):
                     noise_class_idx=noise_index,
                     mix_negatives=mix_negatives,
                     no_mix_idx=no_mix_idx,
+                    animal_noise_gain=(
+                        tuple(args["animal_noise_gain"])
+                        if args.get("animal_noise_gain")
+                        else None
+                    ),
                     exclusive_noise=args.get("add_noise_label", False),
                 )
 
@@ -1319,6 +1381,16 @@ def get_a_dataset(dir, labels, args):
         for key, count in sorted(combos.items(), key=lambda kv: -kv[1]):
             combo = "+".join(labels[i] for i in key) if len(key) > 0 else "none"
             logging.info(f" for {combo} have {count}")
+
+    if args.get("label_cap") and dir.name == "train":
+        if dist is None:
+            combos = {}
+            dist, _ = get_distribution(
+                dataset, num_labels, batched=False, combos=combos
+            )
+        dataset, epoch_size = cap_labels(
+            dataset, labels, dist, combos, epoch_size, args["label_cap"]
+        )
 
     noise_dataset = None
     if noise_mix_files is not None:
@@ -2426,6 +2498,7 @@ def apply_raw_mixup(
     noise_class_idx=-1,
     mix_negatives=False,
     no_mix_idx=(),
+    animal_noise_gain=None,
     mixup_mode="lam",
     mixup_db_range=(-12.0, 0.0),
     mixup_gain_range=(0.5, 0.7),
@@ -2589,6 +2662,17 @@ def apply_raw_mixup(
     random_noise_gain = tf.random.uniform(
         shape=[batch_size, 1], minval=0.05, maxval=0.25
     )
+    if animal_noise_gain is not None and animal_class_idx >= 0:
+        # animal clips get no bird mixup, a wider range teaches them faint
+        # e.g. a distant sheep with only its upper harmonics above the wind
+        animal_gain = tf.random.uniform(
+            shape=[batch_size, 1],
+            minval=animal_noise_gain[0],
+            maxval=animal_noise_gain[1],
+        )
+        random_noise_gain = tf.where(
+            tf.expand_dims(is_animal_A, -1), animal_gain, random_noise_gain
+        )
     scaled_noise = noise_audio * tf.reshape(random_noise_gain, [batch_size, -1])
 
     audio_with_noise = mixed_bird_audio + scaled_noise

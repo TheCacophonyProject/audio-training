@@ -3103,6 +3103,23 @@ def parse_args():
         "fraction of the first clip's peak",
     )
     parser.add_argument(
+        "--label-cap",
+        type=int,
+        help="Training samples per label, labels with more are subsampled "
+        "afresh each epoch (e.g. 10000 keeps about 16%% of nezbel1's 63k). A "
+        "sample is kept if any of its labels is under the cap, noise and "
+        "unlabelled samples aren't capped, validation and test never are",
+    )
+    parser.add_argument(
+        "--animal-noise-gain",
+        nargs=2,
+        type=float,
+        help="Gain range of the background noise mixed into animal clips (both "
+        "peak normalised), e.g. 0.05 0.5 so animals are also heard faint. Default "
+        "the same 0.05 0.25 as every other clip. Animal clips get no bird mixup "
+        "so this is most of their augmentation",
+    )
+    parser.add_argument(
         "--mixup-db-range",
         nargs=2,
         type=float,
