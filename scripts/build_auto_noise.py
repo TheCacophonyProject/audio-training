@@ -214,14 +214,27 @@ def probe_key(recording_id, start):
 
 def load_probe_scores(path):
     """{(recording id, sample start): (probe top bird score, probe insect
-    score)} from scripts/probe_auto_noise.py's csv"""
+    score)} from scripts/probe_auto_noise.py's csv. With its probe_scores
+    column they are worked out from every class with probe_auto_noise's
+    current NOT_BIRDS and INSECTS, so a fix there needs no new embedding"""
+    from probe_auto_noise import INSECTS, NOT_BIRDS
+
+    csv.field_size_limit(10**8)
     scores = {}
     with open(path) as fh:
         for r in csv.DictReader(fh):
-            scores[probe_key(r["recording_id"], r["start"])] = (
-                float(r["probe_bird_score"]),
-                float(r["probe_insect"]),
-            )
+            if r.get("probe_scores"):
+                bird = insect = 0.0
+                for item in r["probe_scores"].split(";"):
+                    label, score = item.rsplit(":", 1)
+                    score = float(score)
+                    if label in INSECTS:
+                        insect = max(insect, score)
+                    elif label not in NOT_BIRDS:
+                        bird = max(bird, score)
+            else:
+                bird, insect = float(r["probe_bird_score"]), float(r["probe_insect"])
+            scores[probe_key(r["recording_id"], r["start"])] = (bird, insect)
     logging.info("Loaded probe scores of %s samples from %s", len(scores), path)
     return scores
 

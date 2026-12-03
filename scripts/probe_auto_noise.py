@@ -61,7 +61,9 @@ NOT_BIRDS = {
 }
 THRESHOLDS = [0.1, 0.15, 0.2, 0.3, 0.5]
 # classes counted as insect, the highest of them is the insect score
-INSECTS = {"insect", "weta"}
+# not weta, the weta tags it was trained on are unreliable (it flags 12% of
+# auto noise on its own), so it counts as neither insect nor bird
+INSECTS = {"insect"}
 
 
 def init_worker():

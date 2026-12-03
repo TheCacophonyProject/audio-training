@@ -239,7 +239,6 @@ fi
     --bird-mix-prob 0.5 --mixup-mode union-fixed --mixup-db-range -12 -6 \
     --noise-bank --noise-share --backup --add-noise-label --auto-noise-fraction 0.3 \
     --no-mix-labels kokako3 morepo2 \
-    --drop-tracks "$PWD/tier1-drop-b-tomtit-morepork.txt" \
     --noise-dirs \
         /data2/audio-training/audio-training/training-data/noise \
         /data2/audio-training/audio-training/training-data/auto-noise \

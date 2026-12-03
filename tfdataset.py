@@ -1246,7 +1246,13 @@ def get_a_dataset(dir, labels, args):
 
     logging.info("Loading %s files from %s", len(filenames), dir)
 
-    dataset = load_dataset(filenames, num_labels, labels, args)
+    load_args = args
+    if dir.name == "test" and args.get("drop_tracks"):
+        # the test set is never filtered by a drop list, so it stays the same
+        # whatever list a model trained with
+        logging.info("Not applying --drop-tracks to the test set")
+        load_args = dict(args, drop_tracks=None)
+    dataset = load_dataset(filenames, num_labels, labels, load_args)
     if args.get("only_labels"):
         # e.g. to evaluate a few labels on a large split quickly, keep only
         # samples with one of these labels
