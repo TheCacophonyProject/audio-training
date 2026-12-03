@@ -9,7 +9,9 @@ cacophony-embeddings/<model>/probe-combined.joblib). The model's own scores
 are kept too.
 
 Writes --out, a row per sample with the probe's insect, noise and top bird
-scores and the model's, then prints how many samples are over each threshold.
+scores and the model's, and --out with .npz holding every probe score and the
+embeddings of each sample, then prints how many samples are over each
+threshold.
 
 python3 scripts/probe_auto_noise.py auto-noise-samples.csv \\
     --model train/checkpoints/spectv12AutoNoiseCleanConfirmed/spectv12AutoNoiseCleanConfirmed.keras \\
@@ -32,9 +34,13 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from addtracks import CacophonyModel, load_recording, model_sample, setup_gpu  # noqa: E402
 
-# probe / model classes that aren't birds
+# probe / model classes that aren't birds. The probe's unidentified (tracks
+# tagged unidentified) wins on most noise, it isn't a bird
 NOT_BIRDS = {
     "animal",
+    "brushtail possum",
+    "unidentified",
+    "weta",
     "cat",
     "dog",
     "false-positive",
@@ -53,6 +59,8 @@ NOT_BIRDS = {
     "wind",
 }
 THRESHOLDS = [0.1, 0.15, 0.2, 0.3, 0.5]
+# classes counted as insect, the highest of them is the insect score
+INSECTS = {"insect", "weta"}
 
 
 def init_worker():
@@ -152,8 +160,11 @@ def main():
 
     saved = joblib.load(a.probe)
     probe, classes = saved["model"], list(saved["classes"])
-    insect_i = classes.index("insect") if "insect" in classes else None
+    insect_i = [i for i, c in enumerate(classes) if c in INSECTS]
     noise_i = classes.index("noise") if "noise" in classes else None
+    # every probe score per sample, so other rules can be tried without
+    # embedding again
+    all_probs, all_keys, all_emb = [], [], []
 
     setup_gpu()
     model = CacophonyModel(a)
@@ -186,13 +197,16 @@ def main():
             emb, _, probs = embed_model.predict(x, batch_size=a.batch_size, verbose=0)
             emb = emb / (np.linalg.norm(emb, axis=1, keepdims=True) + 1e-10)
             pprobs = probe.predict_proba(emb)
+            all_probs.append(pprobs.astype(np.float16))
+            all_emb.append(emb.astype(np.float16))
+            all_keys.extend((r["split"], r["recording_id"], r["start"]) for r in rows)
             for r, pp, mp in zip(rows, pprobs, probs):
                 pb, pbs = top_bird(pp, classes)
                 mb, mbs = top_bird(mp, model.labels)
                 out_rows.append(
                     dict(
                         r,
-                        probe_insect=float(pp[insect_i]) if insect_i is not None else 0.0,
+                        probe_insect=float(max(pp[i] for i in insect_i)) if insect_i else 0.0,
                         probe_noise=float(pp[noise_i]) if noise_i is not None else 0.0,
                         probe_bird=pb,
                         probe_bird_score=float(pbs),
@@ -216,6 +230,17 @@ def main():
                     {k: round(v, 4) if isinstance(v, float) else v for k, v in r.items()}
                 )
         print("Wrote", a.out)
+        npz = Path(a.out).with_suffix(".npz")
+        # the (normalised) embeddings too, about 1 GB per 350k samples, so a
+        # different probe or rule needs no embedding
+        np.savez_compressed(
+            npz,
+            probs=np.concatenate(all_probs),
+            embeddings=np.concatenate(all_emb),
+            classes=np.array(classes),
+            keys=np.array(all_keys),
+        )
+        print("Wrote every probe score to", npz)
     summary(out_rows)
 
 

@@ -45,7 +45,8 @@ if [[ -n "$SPLITS" ]]; then
     SPLIT_ARGS=(--split $SPLITS)
 fi
 python3 scripts/probe_auto_noise.py "$SAMPLES" --model "$MODEL" --weights "$WEIGHTS" \
-    --probe "$PROBE" --out "$SCORES" --workers "$WORKERS" "${SPLIT_ARGS[@]}" \
+    --probe "$PROBE" --out "$SCORES" --workers "$WORKERS" \
+    "${SPLIT_ARGS[@]}" \
     2>&1 | tee "$OUT_DIR/probe-auto-noise.log"
 
 echo "==== done, scores in $SCORES, summary at the end of $OUT_DIR/probe-auto-noise.log"
