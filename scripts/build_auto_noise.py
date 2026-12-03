@@ -329,6 +329,14 @@ def main():
     p.add_argument("--signal-csv", help="Write the samples the signal check drops")
     p.add_argument("--max-samples", type=int, help="Most samples per split, random")
     p.add_argument(
+        "--keep-fraction",
+        type=float,
+        default=1.0,
+        help="Random fraction of each split's samples to write, after every "
+        "check, e.g. 0.3 instead of training with --auto-noise-fraction 0.3 so "
+        "less is written and read",
+    )
+    p.add_argument(
         "--probe-csv",
         help="scripts/probe_auto_noise.py output, drop samples the probe says "
         "have a bird or an insect",
@@ -572,6 +580,11 @@ def main():
     counts["new: samples"] = len(new_samples)
 
     for name, ds in datasets.items():
+        if a.keep_fraction < 1 and ds.samples:
+            keep_only(
+                ds,
+                random.sample(ds.samples, max(1, round(len(ds.samples) * a.keep_fraction))),
+            )
         if a.max_samples and len(ds.samples) > a.max_samples:
             keep_only(ds, random.sample(ds.samples, a.max_samples))
         from_new = [s for s in ds.samples if id(s) in new_samples]
