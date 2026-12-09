@@ -5,6 +5,7 @@ import shutil
 import csv
 import json
 from utils import get_ebird_ids_to_labels
+from birdsconfig import RELABEL_MAP
 from badwinner2 import MagTransform
 # registers MelSpectrogram, models with mel_in_model don't load without it
 import mellayer  # noqa: F401
@@ -99,20 +100,12 @@ def format_metadata(metadata):
             lbl_to_ebirds[ebird_id] = []
         lbl_to_ebirds[ebird_id].append(k)
 
-    # this should be in metadata but we changed these labels in the dataset stage, should be in the metadata for future models
-    extra_kiwis = [
-        "grskiw1",
-        "sobkiw2",
-        "sobkiw1",
-        "okiwoo1",
-        "okbkiw1",
-        "kiwi1",
-        "nibkiw1",
-        "liskiw1",
-        "sobkiw3",
-    ]
-    extra_kiwis.sort()
-    lbl_to_ebirds["kiwi"] = extra_kiwis
+    # remapped_labels only has the tags the dataset had, add every ebird id
+    # RELABEL_MAP merges into a label (all the kiwi species into kiwi,
+    # subspecies into their species), the location filter matches on these
+    for k, v in RELABEL_MAP.items():
+        if v in ebird_labels and k in ebird_map:
+            lbl_to_ebirds.setdefault(v, []).append(k)
 
     ebird_ids = []
     for lbl in ebird_labels:

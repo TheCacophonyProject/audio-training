@@ -33,7 +33,6 @@ RELABEL_MAP = {
     "grskiw1": "kiwi",
     "sobkiw2": "kiwi",
     "sobkiw1": "kiwi",
-    "okiwoo1": "kiwi",
     "okbkiw1": "kiwi",
     "kiwi1": "kiwi",
     "nibkiw1": "kiwi",
@@ -51,6 +50,13 @@ RELABEL_MAP = {
     "nezpig1": "nezpig2",
     "rebdot2": "rebdot1",
     "rebdot3": "rebdot1",
+    # Pacific white tern, the one in NZ and Norfolk. A subspecies of whiter in
+    # the 2024 taxonomy, eBird has since split it as Gygis candida
+    "whiter4": "whiter",
+    # south island kokako (presumed extinct, unconfirmed reports on the West
+    # Coast and in Southland) would sound like the north island one, so its
+    # ebird id goes in the label's ebird ids for location filtering
+    "kokako4": "kokako3",
     # untrained species that sound like a trained one, so they aren't negatives
     "aussho1": "duck",
     "gretea1": "duck",

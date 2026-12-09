@@ -644,12 +644,23 @@ def process(audio, args, birdnet, perch, cacophony):
         meta = {"id": audio.stem}
         changed = True
 
+    # skip long recordings before loading them when the metadata knows the
+    # duration (e.g. xenodownloader's), making their tracks takes hours
+    if args.max_duration and (meta.get("duration") or 0) > args.max_duration:
+        logging.info(
+            "Skipping %s, %ss is over --max-duration", audio, meta["duration"]
+        )
+        return
+
     try:
         y, sr = load_recording(audio)
     except Exception:
         logging.exception("Could not load %s", audio)
         return
     duration = len(y) / sr
+    if args.max_duration and duration > args.max_duration:
+        logging.info("Skipping %s, %ss is over --max-duration", audio, round(duration))
+        return
     if meta.get("duration") is None:
         meta["duration"] = round(duration, 3)
         changed = True
@@ -735,6 +746,14 @@ def main():
         action="store_true",
         help="Redo the cacophony model on every track, removing all earlier "
         "cacophony-model results. Other steps are only ever done if missing",
+    )
+    parser.add_argument(
+        "--max-duration",
+        type=float,
+        default=600,
+        help="Skip recordings longer than this many seconds, default "
+        "%(default)s, as track making is very slow on long recordings (hours "
+        "for 30 minutes). 0 for no limit",
     )
     parser.add_argument("--no-birdnet", action="store_true")
     parser.add_argument("--no-perch", action="store_true")

@@ -29,7 +29,7 @@ def parse_args():
     return args
 
 
-F1_IGNORE = ["all", "mammal", "other", "None"]
+F1_IGNORE = ["all", "mammal", "other", "None", "false-positive"]
 
 
 def print_f1(cm, labels, name, f1=None):
