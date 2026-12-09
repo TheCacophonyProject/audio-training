@@ -608,15 +608,23 @@ class CacophonyModel:
         return True
 
 
-def setup_gpu():
+def setup_gpu(tf_cpu=False):
+    """Called before any tensorflow model is loaded, as tensorflow's devices
+    can't be changed once it has used them"""
     try:
         import tensorflow as tf
 
+        if tf_cpu:
+            # only hides the gpus from tensorflow (cacophony model, perch),
+            # BirdNET's pytorch still sees them, unlike CUDA_VISIBLE_DEVICES
+            tf.config.set_visible_devices([], "GPU")
+            logging.info("TensorFlow models on the CPU")
+            return
         # tf takes all gpu memory by default, leave some for birdnet and perch
         for gpu in tf.config.list_physical_devices("GPU"):
             tf.config.experimental.set_memory_growth(gpu, True)
     except Exception:
-        logging.exception("Could not set gpu memory growth")
+        logging.exception("Could not set up tensorflow's gpus")
 
 
 def process(audio, args, birdnet, perch, cacophony):
@@ -735,6 +743,12 @@ def main():
     parser.add_argument("--backend", default="pt")
     parser.add_argument("--device", default="GPU", help="BirdNET device, CPU or GPU")
     parser.add_argument(
+        "--tf-cpu",
+        action="store_true",
+        help="Run the TensorFlow models (cacophony, perch) on the CPU, BirdNET "
+        "still uses --device",
+    )
+    parser.add_argument(
         "--birdnet-length",
         type=float,
         help="BirdNET window seconds, read from the model by default",
@@ -761,7 +775,7 @@ def main():
         signal_and_rms_only(args)
         return
 
-    setup_gpu()
+    setup_gpu(args.tf_cpu)
     # each model is loaded once for the whole directory
     cacophony = None if args.no_cacophony else CacophonyModel(args)
     birdnet = None if args.no_birdnet else BirdNet(args)
