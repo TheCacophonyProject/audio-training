@@ -14,6 +14,7 @@ XENO_CANTO_KEY or put it in xenokey.txt.
 
 import argparse
 import datetime
+import glob
 import json
 import logging
 import os
@@ -253,10 +254,36 @@ def filename_for(rec):
     return name.replace("/", "_")
 
 
+def xeno_rec_id(xeno_id):
+    # recording id, prefixed so it can't clash with cacophony recording ids
+    return f"xeno-{xeno_id}"
+
+
+def add_missing_ids(folder):
+    """Give metadata saved before "id" was written one"""
+    added = 0
+    for meta_file in folder.glob("*.txt"):
+        try:
+            with open(meta_file) as f:
+                meta = json.load(f)
+        except (ValueError, OSError):
+            continue
+        xeno_id = (meta.get("additionalMetadata") or {}).get("xeno-id")
+        if xeno_id is None or "id" in meta:
+            continue
+        meta = {"id": xeno_rec_id(xeno_id), **meta}
+        with open(meta_file, "w") as f:
+            json.dump(meta, f, indent=4)
+        added += 1
+    if added:
+        logging.info("Added id to %s existing metadata files", added)
+
+
 def metadata(rec):
     lat, lng = location(rec)
     dt = recording_datetime(rec)
     return {
+        "id": xeno_rec_id(rec["id"]),
         "recordingDateTime": dt.isoformat() if dt else None,
         "location": {"lat": lat, "lng": lng} if lat is not None else {},
         "duration": length_seconds(rec.get("length")),
@@ -312,7 +339,34 @@ def ordered_recordings(args):
         kept = sorted((r for r in recs if keep(r, args)), key=quality_rank)
         logging.info("%s: keeping %s of %s", group, len(kept), len(recs))
         ordered.extend(kept)
-    return ordered
+    # every match, kept or not, so files already downloaded count whatever
+    # the filters were then
+    found = {str(r["id"]) for r in local + rest}
+    return ordered, found
+
+
+def existing_ids(folder):
+    """Xeno-canto ids already downloaded to folder, from the metadata .txt
+    files (any file naming, e.g. the old v2 downloader's) with audio next to
+    them"""
+    ids = set()
+    for meta_file in folder.glob("*.txt"):
+        try:
+            with open(meta_file) as f:
+                meta = json.load(f)
+        except (ValueError, OSError):
+            continue
+        xeno_id = (meta.get("additionalMetadata") or {}).get("xeno-id")
+        if xeno_id is None:
+            continue
+        audio = [
+            p
+            for p in folder.glob(f"{glob.escape(meta_file.stem)}.*")
+            if p.suffix not in (".txt", ".part")
+        ]
+        if audio:
+            ids.add(str(xeno_id))
+    return ids
 
 
 def main():
@@ -322,9 +376,23 @@ def main():
     args = parse_args()
     args.dir.mkdir(parents=True, exist_ok=True)
 
-    have = 0
+    if not args.dry_run:
+        add_missing_ids(args.dir)
     downloaded = 0
-    for rec in ordered_recordings(args):
+    recordings, found = ordered_recordings(args)
+    already = existing_ids(args.dir) & found
+    # files already in the folder count towards the limit
+    have = len(already)
+    recordings = [r for r in recordings if str(r["id"]) not in already]
+    want = len(recordings) if args.limit is None else max(0, args.limit - have)
+    want = min(want, len(recordings))
+    total = have + want
+    logging.info(
+        "Already have %s in %s, getting %s more of the %s kept recordings%s",
+        have, args.dir, want, len(recordings),
+        "" if args.limit is None else f" (--limit {args.limit})",
+    )
+    for rec in recordings:
         if args.limit is not None and have >= args.limit:
             logging.info("Reached limit of %s", args.limit)
             break
@@ -341,12 +409,18 @@ def main():
             with open(meta_file, "w") as f:
                 json.dump(metadata(rec), f, indent=4)
         if filename.exists():
+            # audio without a matching metadata id, e.g. a hand copied file
             logging.debug("Already have %s", filename)
         else:
             url = rec.get("file")
             if not url:
                 logging.warning("No file for XC%s", rec["id"])
                 continue
+            logging.info(
+                "%s/%s XC%s %s %s %s",
+                have + 1, total, rec["id"], rec.get("cnt"), rec.get("q"),
+                rec.get("length"),
+            )
             try:
                 download_file(url, filename)
             except requests.RequestException as e:
