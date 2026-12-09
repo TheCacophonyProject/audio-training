@@ -11,6 +11,11 @@ def parse_args():
         "--labels-key", default="ebird_labels", help="Key of labels in metadata "
     )
     parser.add_argument(
+        "--ignore-fp",
+        action="store_true",
+        help="Skip the false-positive label when comparing",
+    )
+    parser.add_argument(
         "first_confusion",
         help="First confusion to compare",
     )
@@ -24,7 +29,7 @@ def parse_args():
     return args
 
 
-F1_IGNORE = ["all", "mammal", "other", "None", "false-positive"]
+F1_IGNORE = ["all", "mammal", "other", "None"]
 
 
 def print_f1(cm, labels, name, f1=None):
@@ -54,12 +59,14 @@ def main():
     second_labels = None
     if Path(args.first_confusion).suffix == ".npz":
         data = np.load(args.first_confusion)
+
         first_labels = list(data["labels"])
         if "None" in first_labels:
             first_none_index = first_labels.index("None")
         else:
             first_none_index = first_labels.index("nothing")
         first_cm = data["cm"]
+        print("CM one thresholds ", data["thresholds"])
         print_f1(
             first_cm,
             first_labels,
@@ -77,6 +84,8 @@ def main():
         else:
             second_none_index = second_labels.index("nothing")
         second_cm = data["cm"]
+        print("CM two thresholds ", data["thresholds"])
+
         print_f1(
             second_cm,
             second_labels,
@@ -126,7 +135,7 @@ def main():
     first_none_total = 0
     second_none_total = 0
     for i, label in enumerate(first_labels):
-        if label == "false-positive":
+        if args.ignore_fp and label == "false-positive":
             continue
         if i >= len(first_cm):
             break

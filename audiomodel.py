@@ -3070,17 +3070,19 @@ def parse_args():
     parser.add_argument(
         "--no-mix-labels",
         nargs="*",
-        default=["kokako3"],
+        default=["kokako3", "morepo2"],
         help="Clips with any of these labels are never bird mixed, as either "
-        "clip (background noise still applies), default kokako3. Give the "
+        "clip (background noise still applies), default kokako3 morepo2. Give the "
         "flag with no labels to bird mix everything",
     )
     parser.add_argument(
         "--add-noise-label",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help="Train noise as a label rather than an all zeros label. Noise is "
         "1 only when no other label is in the sample, so a bird tagged with "
-        "wind or a bird mixed with a noise clip has noise 0",
+        "wind or a bird mixed with a noise clip has noise 0. On by default, "
+        "--no-add-noise-label for an all zeros label",
     )
     parser.add_argument(
         "--mix-negatives",
@@ -3114,10 +3116,11 @@ def parse_args():
         "--animal-noise-gain",
         nargs=2,
         type=float,
+        default=[0.05, 0.5],
         help="Gain range of the background noise mixed into animal clips (both "
-        "peak normalised), e.g. 0.05 0.5 so animals are also heard faint. Default "
-        "the same 0.05 0.25 as every other clip. Animal clips get no bird mixup "
-        "so this is most of their augmentation",
+        "peak normalised), default 0.05 0.5 so animals are also heard faint. "
+        "Give 0.05 0.25 for the same range as every other clip. Animal clips "
+        "get no bird mixup so this is most of their augmentation",
     )
     parser.add_argument(
         "--mixup-db-range",
@@ -3400,9 +3403,11 @@ def parse_args():
     )
     parser.add_argument(
         "--backup",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help="Save the full training state every epoch and resume from it when "
-        "the same command is run again, e.g. on spot machines",
+        "the same command is run again, e.g. on spot machines. On by default, "
+        "--no-backup to turn off",
     )
     parser.add_argument(
         "--batch-size",

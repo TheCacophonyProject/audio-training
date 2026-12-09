@@ -14,7 +14,6 @@ the script can be re-run and resumes where it left off:
 
 import os
 
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 import argparse
 import contextlib
