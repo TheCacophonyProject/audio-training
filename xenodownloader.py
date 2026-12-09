@@ -93,6 +93,14 @@ def parse_args():
         "--max-length", type=float, help="Skip recordings longer than this (seconds)"
     )
     parser.add_argument(
+        "--prefer-length",
+        type=float,
+        default=600,
+        help="Download recordings up to this long (seconds) before longer "
+        "ones, default %(default)s as addtracks.py skips longer recordings by "
+        "default. 0 for no preference",
+    )
+    parser.add_argument(
         "--key", help="Xeno-canto API key, default $XENO_CANTO_KEY or xenokey.txt"
     )
     parser.add_argument(
@@ -208,6 +216,14 @@ def quality_rank(rec):
     q = (rec.get("q") or "").strip().upper()
     # unrated after E
     return QUALITIES.index(q) if q in QUALITIES and q else len(QUALITIES)
+
+
+def too_long(rec, args):
+    """Over --prefer-length, or of unknown length, so downloaded last"""
+    if not args.prefer_length:
+        return False
+    length = length_seconds(rec.get("length"))
+    return length is None or length > args.prefer_length
 
 
 def keep(rec, args):
@@ -336,7 +352,10 @@ def ordered_recordings(args):
 
     ordered = []
     for group, recs in (("local", local), ("rest", rest)):
-        kept = sorted((r for r in recs if keep(r, args)), key=quality_rank)
+        kept = sorted(
+            (r for r in recs if keep(r, args)),
+            key=lambda r: (too_long(r, args), quality_rank(r)),
+        )
         logging.info("%s: keeping %s of %s", group, len(kept), len(recs))
         ordered.extend(kept)
     # every match, kept or not, so files already downloaded count whatever
