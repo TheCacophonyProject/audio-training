@@ -132,16 +132,21 @@ def main():
             continue
         label = d.name
         counts = Counter()
-        for txt in sorted(d.glob("*.txt")):
+        files = sorted(d.glob("*.txt"))
+        print(f"{label}: {len(files)} files", flush=True)
+        for i, txt in enumerate(files, 1):
+            if i % 50 == 0:
+                print(f"  {label} {i}/{len(files)}", flush=True)
             try:
                 tag_recording(txt, label, a, thresholds, taxonomy, counts)
             except (json.JSONDecodeError, UnicodeDecodeError, KeyError) as e:
-                print(f"{txt} skipped: {e!r}")
+                print(f"{txt} skipped: {e!r}", flush=True)
         tagged = {k[1]: v for k, v in counts.items() if k[0] == label}
         secondary = {k[1]: v for k, v in counts.items() if k[0] == "secondary"}
         print(
             f"{label}: {counts[('tracks', '')]} tracks, {sum(tagged.values())} tagged"
-            f" {tagged}, {sum(secondary.values())} secondary tags {secondary}"
+            f" {tagged}, {sum(secondary.values())} secondary tags {secondary}",
+            flush=True,
         )
 
 
