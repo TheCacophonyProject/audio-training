@@ -77,10 +77,12 @@ def load_recording(file, resample=SR):
 
 
 def find_audio(root):
-    files = []
-    for ext in AUDIO_EXTS:
-        files.extend(Path(root).rglob(f"*{ext}"))
-    return sorted(files)
+    # any case, xeno-canto files can be .MP3 or .WAV
+    return sorted(
+        p
+        for p in Path(root).rglob("*")
+        if p.suffix.lower() in AUDIO_EXTS and p.is_file()
+    )
 
 
 def write_meta(txt, meta):

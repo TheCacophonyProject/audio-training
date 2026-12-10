@@ -1,4 +1,5 @@
 import logging
+import glob
 import json
 from pathlib import Path
 from collections import namedtuple
@@ -141,6 +142,18 @@ class Config:
         self.seed = args.get("seed")
 
 
+AUDIO_EXTENSIONS = [".m4a", ".wav", ".mp3", ".flac"]
+
+
+def find_audio(meta_f):
+    """The audio file next to a metadata .txt, its extension in any case
+    (xeno-canto files can be .MP3 or .WAV)"""
+    for p in meta_f.parent.glob(glob.escape(meta_f.stem) + ".*"):
+        if p.stem == meta_f.stem and p.suffix.lower() in AUDIO_EXTENSIONS:
+            return p
+    return None
+
+
 class AudioDataset:
     def __init__(self, name, config):
         if config is None:
@@ -161,18 +174,10 @@ class AudioDataset:
         for f in meta_files:
             try:
                 meta = load_metadata(f)
-                audio_f = f.with_suffix(".m4a")
-                if not audio_f.exists():
-                    audio_f = f.with_suffix(".wav")
-                if not audio_f.exists():
-                    audio_f = f.with_suffix(".mp3")
-                if not audio_f.exists():
-                    audio_f = f.with_suffix(".flac")
-                if not audio_f.exists():
+                audio_f = find_audio(f)
+                if audio_f is None:
                     logging.error("No audio found for %s", f)
                     continue
-                    # hack to find files, probably should look
-                    # at all files in dir or store file in metadata
                 # samples are made once every file is loaded, so clips of one
                 # recording (e.g. tier1) are merged first and their samples see
                 # overlapping tracks from the other clips
@@ -608,7 +613,9 @@ class Recording:
                     location = location[0]
                 lat = location.get("lat")
                 lng = location.get("lng")
-                self.location = (lat, lng)
+                # xeno-canto recordings can have a location with no lat/lng
+                if lat is not None and lng is not None:
+                    self.location = (lat, lng)
 
             except:
                 logging.error("Could not parse lat lng", exc_info=True)
