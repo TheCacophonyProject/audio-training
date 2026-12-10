@@ -2994,12 +2994,13 @@ def set_run_name(parser, args, argv=None):
     given after an option of several paths (train.sh ends with --extra-dirs)
     was taken as one of its paths: recover it if that last path has no / and
     doesn't exist, as run names don't and our dirs always do"""
-    if args.run_name is not None:
-        if args.name is not None and args.name != args.run_name:
-            parser.error(
-                f"Two run names, {args.name} and --run-name {args.run_name}"
-            )
-        args.name = args.run_name
+    # removed from args, train_model(run_name=args.name, **args.__dict__)
+    # would get it twice
+    run_name = vars(args).pop("run_name", None)
+    if run_name is not None:
+        if args.name is not None and args.name != run_name:
+            parser.error(f"Two run names, {args.name} and --run-name {run_name}")
+        args.name = run_name
         return
     if args.name is not None:
         return
