@@ -188,6 +188,9 @@ def main():
     tracks = []
     locations = []
     for f, rec in recs:
+        if not rec.get("recordingDateTime"):
+            print(f"{f} has no recordingDateTime, skipping")
+            continue
         rec_dt = datetime.fromisoformat(
             rec["recordingDateTime"].replace("Z", "+00:00")
         ).astimezone(NZ)

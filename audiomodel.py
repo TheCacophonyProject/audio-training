@@ -2981,6 +2981,58 @@ def str2bool(v):
         raise argparse.ArgumentTypeError("Boolean value expected.")
 
 
+# options taking several paths, which take a run name given after them
+PATH_LIST_ARGS = [
+    ("--extra-dirs", "extra_datasets"),
+    ("--noise-dirs", "noise_dirs"),
+    ("--model_2", "model_2"),
+]
+
+
+def set_run_name(parser, args, argv=None):
+    """args.name from --run-name or the positional name. With neither, a name
+    given after an option of several paths (train.sh ends with --extra-dirs)
+    was taken as one of its paths: recover it if that last path has no / and
+    doesn't exist, as run names don't and our dirs always do"""
+    if args.run_name is not None:
+        if args.name is not None and args.name != args.run_name:
+            parser.error(
+                f"Two run names, {args.name} and --run-name {args.run_name}"
+            )
+        args.name = args.run_name
+        return
+    if args.name is not None:
+        return
+    argv = sys.argv[1:] if argv is None else argv
+    candidates = []
+    for flag, dest in PATH_LIST_ARGS:
+        values = getattr(args, dest, None)
+        if not values:
+            continue
+        last = values[-1]
+        if "/" in last or os.path.exists(last) or last not in argv:
+            continue
+        # the one furthest along the command line is the name
+        position = len(argv) - 1 - argv[::-1].index(last)
+        candidates.append((position, flag, dest, last))
+    if candidates:
+        _, flag, dest, last = max(candidates)
+        setattr(args, dest, getattr(args, dest)[:-1])
+        args.name = last
+        logging.warning(
+            "No run name, took %s from the end of %s, give the name last or "
+            "with --run-name",
+            last,
+            flag,
+        )
+        return
+    parser.error(
+        "No run name. Give it last, after every option, or with --run-name. "
+        "An option taking several values (e.g. --extra-dirs, --noise-dirs, "
+        "--no-mix-labels) takes every word after it"
+    )
+
+
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--epochs", type=int, default=35, help="Epochs to use")
@@ -3466,7 +3518,17 @@ def parse_args():
         "--model_2", nargs="+", help="Second model for mean model confusions"
     )
     parser.add_argument("--pre_model", help="Pre model for confusions")
-    parser.add_argument("name", help="Run name")
+    parser.add_argument(
+        "name",
+        nargs="?",
+        help="Run name, last after every option (or use --run-name). An option "
+        "taking several values (--extra-dirs, --noise-dirs ...) takes every "
+        "word after it, a name swallowed by a path option is recovered",
+    )
+    parser.add_argument(
+        "--run-name",
+        help="Run name as an option, can go anywhere, instead of the positional",
+    )
 
     parser.add_argument(
         "--fmin",
@@ -3505,6 +3567,7 @@ def parse_args():
     parser.add_argument("--weak-dir", default=False, action="store_true")
 
     args = parser.parse_args()
+    set_run_name(parser, args)
     # saved in the model metadata, models without it take mels
     args.mel_in_model = not args.mel_before_model
     if args.jit_compile != "auto":

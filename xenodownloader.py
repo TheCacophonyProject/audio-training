@@ -275,26 +275,6 @@ def xeno_rec_id(xeno_id):
     return f"xeno-{xeno_id}"
 
 
-def add_missing_ids(folder):
-    """Give metadata saved before "id" was written one"""
-    added = 0
-    for meta_file in folder.glob("*.txt"):
-        try:
-            with open(meta_file) as f:
-                meta = json.load(f)
-        except (ValueError, OSError):
-            continue
-        xeno_id = (meta.get("additionalMetadata") or {}).get("xeno-id")
-        if xeno_id is None or "id" in meta:
-            continue
-        meta = {"id": xeno_rec_id(xeno_id), **meta}
-        with open(meta_file, "w") as f:
-            json.dump(meta, f, indent=4)
-        added += 1
-    if added:
-        logging.info("Added id to %s existing metadata files", added)
-
-
 def metadata(rec):
     lat, lng = location(rec)
     dt = recording_datetime(rec)
@@ -395,8 +375,6 @@ def main():
     args = parse_args()
     args.dir.mkdir(parents=True, exist_ok=True)
 
-    if not args.dry_run:
-        add_missing_ids(args.dir)
     downloaded = 0
     recordings, found = ordered_recordings(args)
     already = existing_ids(args.dir) & found
