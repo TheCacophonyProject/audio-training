@@ -451,13 +451,13 @@ def heard_windows(track_meta, segment_length):
 
 
 def filter_track(track):
-    if len(track.tags) != 1:
+    # any number of tags, each a label of the track's samples, but none may be
+    # rejected (e.g. unidentified next to a bird) and all must be accepted
+    if len(track.tags) == 0:
         return True
-
-    tag = track.tag
-    if tag in REJECT_TAGS:
+    if any(tag in REJECT_TAGS for tag in track.tags):
         return True
-    if ACCEPT_TAGS is not None and tag not in ACCEPT_TAGS:
+    if ACCEPT_TAGS is not None and any(tag not in ACCEPT_TAGS for tag in track.tags):
         return True
     return False
 
@@ -1520,8 +1520,9 @@ class Track:
 
     @property
     def tag(self):
+        # the first sorted, so a track with several tags always gives the same one
         if len(self.human_tags) > 0:
-            return list(self.human_tags)[0]
+            return sorted(self.human_tags)[0]
         return None
 
     @property
