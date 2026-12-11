@@ -213,7 +213,7 @@ def main():
 
     rows, seg_rows = [], []
     skipped = 0
-    for txt in sorted(Path(a.dir).glob("*.txt")):
+    for txt in sorted(Path(a.dir).expanduser().rglob("*.txt")):
         try:
             with open(txt) as f:
                 rec = json.load(f)
