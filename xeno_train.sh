@@ -13,34 +13,45 @@ XENO_OUT=/data2/audio-training/audio-training/xenocanto
 TRAINING_DIR=/data2/audio-training/audio-training/training-data
 CHECKPOINTS=train/checkpoints
 BASE=spectv14Cap5000Xenov2-full
-NAME=spectv14Cap5000Xenov3
+NAME=spectv14Cap5000Xenov4
 
 # undo an earlier xeno_auto_tags run (window tracks, shrunk tracks) so
 # addtracks sees the original tracks
-python3 scripts/xeno_auto_tags.py "$XENO_DIR"/* --restore-only \
-    &> logs/xeno-restore.txt
+# python3 scripts/xeno_auto_tags.py "$XENO_DIR"/* --restore-only \
+#     &> logs/xeno-restore.txt
 
 # tracks, BirdNET and model scores. BirdNET windows overlap 2s (one at most
 # every 1s) so a window track is close to where its bird is, --redo-birdnet
 # redoes tracks done with the old 1s overlap. --overwrite replaces the old
 # spectv14Cap scores, the thresholds below are $BASE's. The cacophony model
 # (TensorFlow) runs on the second GPU, BirdNET on the first
-python3 addtracks.py "$XENO_DIR" \
-    --model $CHECKPOINTS/$BASE/$BASE.keras \
-    --overwrite \
-    --birdnet-overlap 2 --redo-birdnet \
-    --tf-gpu 1 \
-    --no-perch \
-    &> logs/xeno-addtracks.txt
+# python3 addtracks.py "$XENO_DIR" \
+#     --model $CHECKPOINTS/$BASE/$BASE.keras \
+#     --overwrite \
+#     --birdnet-overlap 2 --redo-birdnet \
+#     --tf-gpu 1 \
+#     --no-perch \
+#     &> logs/xeno-addtracks.txt
 
-python3 scripts/xeno_auto_tags.py "$XENO_DIR"/* \
-    --thresholds $CHECKPOINTS/$BASE/confusion-val_loss-thresholds-matches.npz \
-    --both-tags --window-tracks --shrink-tracks \
-    &> logs/xeno-auto-tags.txt
+# python3 scripts/xeno_auto_tags.py "$XENO_DIR"/* \
+#     --thresholds $CHECKPOINTS/$BASE/confusion-val_loss-thresholds-matches.npz \
+#     --both-tags --window-tracks --shrink-tracks \
+#     &> logs/xeno-auto-tags.txt
 
-# no test set so the test set is the same as spectv14Cap5000's. Only tags
-# BirdNET and the model agree on (BirdNET's alone for labels the model lacks)
-python3 build.py -d "$XENO_DIR" --no-test --tag-from both "$XENO_OUT" &> logs/xeno-build.txt
+# no test set so the test set is the same as spectv14Cap5000's. sonthr1 only
+# from tags BirdNET and the model agree on as BirdNET alone over tagged it,
+# other labels from either (on some e.g. rebdot1 BirdNET hardly ever agrees)
+python3 build.py -d "$XENO_DIR" --no-test \
+    --tag-from both --tag-from-labels sonthr1 \
+    "$XENO_OUT" &> logs/xeno-build.txt
+
+# xeno-canto only adds training data, validation stays our own: move the
+# build's validation records into train, prefixed val-
+shopt -s nullglob
+for f in "$XENO_OUT"/training-data/validation/*.tfrecord; do
+    mv "$f" "$XENO_OUT/training-data/train/val-$(basename "$f")"
+done
+shopt -u nullglob
 
 # --extra-dirs replaces train.sh's so the animal dirs are repeated, --run-name
 # as a name after --extra-dirs would be taken as one of its dirs

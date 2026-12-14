@@ -1764,8 +1764,15 @@ def parse_args():
         help="Only use automatic tags (xeno_auto_tags.py) found by this, repeat "
         "for more e.g. --tag-from both --tag-from birdnet. both for tags "
         "BirdNET and the cacophony model agree on. BirdNET tags "
-        "for labels the model doesn't have are kept with both. Secondary and "
+        "for labels the model doesn't have are kept with both, animals (sheep, "
+        "goat) whichever model found them. Secondary and "
         "human tags are always used. Default all",
+    )
+    parser.add_argument(
+        "--tag-from-labels",
+        type=lambda v: [l for l in v.split(",") if l],
+        help="Comma separated labels e.g. sonthr1,yellow2 that --tag-from "
+        "applies to, other labels' automatic tags are all used. Default all labels",
     )
     parser.add_argument(
         "--split-file",
