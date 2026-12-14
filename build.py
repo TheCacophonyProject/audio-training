@@ -1759,10 +1759,11 @@ def parse_args():
     )
     parser.add_argument(
         "--tag-from",
-        nargs="+",
+        action="append",
         choices=["birdnet", "cacophony", "both"],
-        help="Only use automatic tags (xeno_auto_tags.py) found by these, e.g. "
-        "both for tags BirdNET and the cacophony model agree on. BirdNET tags "
+        help="Only use automatic tags (xeno_auto_tags.py) found by this, repeat "
+        "for more e.g. --tag-from both --tag-from birdnet. both for tags "
+        "BirdNET and the cacophony model agree on. BirdNET tags "
         "for labels the model doesn't have are kept with both. Secondary and "
         "human tags are always used. Default all",
     )

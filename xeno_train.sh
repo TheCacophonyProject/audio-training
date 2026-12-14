@@ -42,8 +42,8 @@ python3 scripts/xeno_auto_tags.py "$XENO_DIR"/* \
 # BirdNET and the model agree on (BirdNET's alone for labels the model lacks)
 python3 build.py -d "$XENO_DIR" --no-test --tag-from both "$XENO_OUT" &> logs/xeno-build.txt
 
-# --extra-dirs replaces train.sh's so the animal dirs are repeated, the run
-# name goes last
+# --extra-dirs replaces train.sh's so the animal dirs are repeated, --run-name
+# as a name after --extra-dirs would be taken as one of its dirs
 ./train.sh \
     --epochs 25 --patience 8 \
     --label-cap 5000 \
@@ -56,7 +56,7 @@ python3 build.py -d "$XENO_DIR" --no-test --tag-from both "$XENO_OUT" &> logs/xe
         /data/audio-data/other-datasets/animal-dataset/animal-sounds/ \
         /data/audio-data/other-datasets/animal-dataset/esc-50-animal/ \
         "$XENO_OUT/training-data" \
-    $NAME &> logs/$NAME.txt
+    --run-name $NAME &> logs/$NAME.txt
 
 python3 predicttracks.py /home/cp/cacophony/cptv-download/summit-road/ \
     --model $CHECKPOINTS/$NAME/$NAME.keras --name $NAME
