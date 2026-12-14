@@ -140,6 +140,9 @@ class Config:
         self.presence_overlap = args.get("presence_overlap", 1.5)
         # seeds random generation so a dataset build can be reproduced exactly
         self.seed = args.get("seed")
+        # only keep automatic tags (xeno_auto_tags.py) whose "from" is one of
+        # these, e.g. ["both"], None keeps all. See Track.keep_tag
+        self.tag_from = args.get("tag_from")
 
 
 AUDIO_EXTENSIONS = [".m4a", ".wav", ".mp3", ".flac"]
@@ -657,6 +660,7 @@ class Recording:
                 filter_rms=(
                     (config.filter_rms if config is not None else True) and use_rms
                 ),
+                tag_from=getattr(config, "tag_from", None),
             )
             if confirmed:
                 t.confirmed = True
@@ -831,8 +835,10 @@ class Recording:
         presence_overlap = (
             self.presence_overlap if self.presence_overlap is not None else 1.5
         )
-        # bird tracks first so they own samples shared with overlapping tracks
-        tracks = sorted(tracks, key=lambda t: not t.bird_track)
+        # bird tracks first so they own samples shared with overlapping tracks,
+        # window tracks before others as their sample is exactly the audio
+        # their tags were found in
+        tracks = sorted(tracks, key=lambda t: (not t.bird_track, not t.window_track))
         # samples made so far per pool, to skip duplicates from overlapping tracks
         made = {"main": [], "small": [], "unused": []}
 
@@ -934,9 +940,10 @@ class Recording:
                 [True for l in track.human_tags if l in LOW_SAMPLES_LABELS]
             )
             small_stride = False
-            if extra_samples:
+            if extra_samples and not track.window_track:
                 all_starts = [sample_starts, small_strides]
             else:
+                # a window track's only sample is its window
                 all_starts = [sample_starts]
             if self.best_segment and track.best_start is not None:
                 # the best segment is the only sample for this track, end is
@@ -1052,6 +1059,20 @@ class Recording:
                             # overlap as a presence window. Without
                             # best_segment (cacophony) a track is the call
                             min_overlap = min(presence_overlap, other_length * 0.9)
+
+                        if other_track.window_track and overlap > 0:
+                            # its secondaries were found somewhere in its window,
+                            # only a sample holding (nearly) all of it surely
+                            # has them, others may or may not so they are soft
+                            whole = overlap >= 0.9 * min(other_length, segment_length)
+                            if not whole:
+                                if overlap >= min_overlap:
+                                    labels = labels | other_track.human_tags
+                                    text_labels = (
+                                        text_labels | other_track.human_text_tags
+                                    )
+                                soft |= other_track.secondary_tags
+                                continue
 
                         # enough overlap or we engulf the track
                         if overlap >= min_overlap:
@@ -1248,6 +1269,25 @@ def load_features(signal, sr):
     return short_features, mid_features
 
 
+def keep_tag(tag, tag_from):
+    """Whether to use a tag with tag_from (e.g. ["both"]) only keeping tags
+    found by those sources ("from" birdnet, cacophony or both, set by
+    xeno_auto_tags.py). Tags without "from" (human ones) and secondary tags
+    are always kept. A BirdNET tag for a label the model doesn't have (e.g.
+    skylar, "model_has_label": false) is kept when "both" is wanted, as the
+    model could never agree. Without model_has_label it isn't"""
+    source = tag.get("from")
+    if tag_from is None or source is None or tag.get("secondary"):
+        return True
+    if source in tag_from:
+        return True
+    return (
+        source == "birdnet"
+        and "both" in tag_from
+        and tag.get("model_has_label") is False
+    )
+
+
 class Track:
     def __init__(
         self,
@@ -1258,6 +1298,7 @@ class Track:
         segment_length=3,
         tighten=True,
         filter_rms=True,
+        tag_from=None,
     ):
         self.rec = rec
         self.filename = filename
@@ -1267,6 +1308,10 @@ class Track:
         self.end = metadata["end"]
         self.og_start = self.start
         self.og_end = self.end
+        # exactly the audio a model (e.g. BirdNET) judged (xeno_auto_tags.py
+        # --window-tracks), so it is its own sample, never trimmed, and only
+        # samples holding (nearly) all of it get its secondary tags
+        self.window_track = bool(metadata.get("window_track"))
         # where this track's file starts in the original recording, seconds,
         # e.g. tier1 clips cut from a longer recording, None if the file is the
         # recording
@@ -1320,7 +1365,8 @@ class Track:
         self.secondary_tags = set()
         tags = metadata.get("tags", [])
         for tag in tags:
-            self.add_tag(tag)
+            if keep_tag(tag, tag_from):
+                self.add_tag(tag)
         from birdsconfig import (
             ALL_BIRDS,
             ANIMAL_LABELS,
@@ -1360,6 +1406,9 @@ class Track:
         if len(self.human_tags) == 0:
             return
 
+        # a shortened track (e.g. xeno_auto_tags.py --shrink-tracks) keeps the
+        # rms data of its original times, only use its own
+        metadata = rms_for_track(metadata)
         start, end, rms, noise_removed, frame_length, best_offset = rms_best_segment(
             metadata, self.start, self.end, segment_length, centre_bonus(self.filename)
         )
@@ -1379,7 +1428,7 @@ class Track:
         active = rms_active_span(
             span_rms, frame_length, ignore=noise_removed, active_db=active_db
         )
-        if active is not None:
+        if active is not None and not self.window_track:
             active_start, active_end = active
             # only meant to remove loose padding so never trim more than
             # RMS_MAX_TRIM_PERCENT of the track up to RMS_MAX_TRIM from either end
@@ -1995,6 +2044,31 @@ def filter_starts(starts, track_end, segment_length, min_length, first_min_lengt
     if first_min_length is not None and len(starts) > 0:
         keep[0] = keep[0] or lengths[0] >= first_min_length
     return starts[keep]
+
+
+RMS_LISTS = ["upper_rms", "noise_rms", "bird_rms", "track_rms"]
+
+
+def rms_for_track(track_meta):
+    """track_meta with its rms data starting at the track's start and ending
+    at its end. The data starts at rms_start (set by rmsdata.py), else
+    original_start for a track shortened after its rms was made, else start,
+    unchanged when that is the track's start"""
+    rms_start = track_meta.get("rms_start", track_meta.get("original_start"))
+    if rms_start is None or "upper_rms" not in track_meta:
+        return track_meta
+    start = track_meta["start"]
+    end = track_meta["end"]
+    if abs(rms_start - start) < 1e-6 and "original_end" not in track_meta:
+        return track_meta
+    frame = track_meta.get("rms_hop_length", 281) / track_meta.get("rms_sr", 48000)
+    first = max(0, int(round((start - rms_start) / frame)))
+    last = first + int(round((end - start) / frame)) + 1
+    sliced = dict(track_meta)
+    for k in RMS_LISTS:
+        if k in sliced and sliced[k] is not None:
+            sliced[k] = sliced[k][first:last]
+    return sliced
 
 
 def rms_best_segment(

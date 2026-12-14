@@ -10,6 +10,8 @@ the script can be re-run and resumes where it left off:
   cacophony   per track window, saved in track["cacophony-model"]
 
 --overwrite only redoes the cacophony model, replacing all its earlier results.
+--redo-birdnet redoes BirdNET on tracks run with a different window spacing
+(e.g. after changing --birdnet-overlap), still resuming where it left off.
 """
 
 import os
@@ -259,7 +261,8 @@ class BirdNet:
         self.species_lists = {}
         self.session = None
         self.length = args.birdnet_length or self.window_length()
-        self.stride = self.length - args.overlap
+        overlap = args.overlap if args.birdnet_overlap is None else args.birdnet_overlap
+        self.stride = self.length - overlap
         logging.info("BirdNET window %ss stride %ss", self.length, self.stride)
 
     def predict(self, arrays, min_conf, top_k):
@@ -323,10 +326,18 @@ class BirdNet:
             )
         return self.species_lists[key]
 
+    def done(self, track):
+        """BirdNET is done on the track with this model, and with
+        --redo-birdnet also with this window spacing (tracks from before the
+        spacing was saved count as different)"""
+        if track.get("birdnet_model") != self.model_id:
+            return False
+        return not self.args.redo_birdnet or track.get("birdnet_stride") == round(
+            self.stride, 3
+        )
+
     def add(self, meta, y, sr, duration):
-        tracks = [
-            t for t in meta.get("Tracks", []) if t.get("birdnet_model") != self.model_id
-        ]
+        tracks = [t for t in meta.get("Tracks", []) if not self.done(t)]
         if not tracks:
             return False
         key = None if self.args.no_geo else location_key(meta)
@@ -348,6 +359,9 @@ class BirdNet:
         for track in tracks:
             track["birdnet"] = []
             track["birdnet_model"] = self.model_id
+            # longest seconds between window starts, windows are spread evenly
+            # so a track's may be closer
+            track["birdnet_stride"] = round(self.stride, 3)
         meta["birdnet_geo"] = (
             None if key is None else {"lat": key[0], "lng": key[1], "week": key[2]}
         )
@@ -756,6 +770,18 @@ def main():
         help="Skip recordings longer than this many seconds, default "
         "%(default)s, as track making is very slow on long recordings (hours "
         "for 30 minutes). 0 for no limit",
+    )
+    parser.add_argument(
+        "--birdnet-overlap",
+        type=float,
+        help="Seconds of overlap between BirdNET windows, default --overlap. "
+        "e.g. 2 with 3s windows starts one at most every 1s",
+    )
+    parser.add_argument(
+        "--redo-birdnet",
+        action="store_true",
+        help="Redo BirdNET on tracks done with a different window spacing "
+        "(--birdnet-overlap), replacing their earlier BirdNET results",
     )
     parser.add_argument("--no-birdnet", action="store_true")
     parser.add_argument("--no-perch", action="store_true")

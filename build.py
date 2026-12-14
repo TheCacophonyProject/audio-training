@@ -1758,6 +1758,15 @@ def parse_args():
         "detection with at least this confidence are dropped",
     )
     parser.add_argument(
+        "--tag-from",
+        nargs="+",
+        choices=["birdnet", "cacophony", "both"],
+        help="Only use automatic tags (xeno_auto_tags.py) found by these, e.g. "
+        "both for tags BirdNET and the cacophony model agree on. BirdNET tags "
+        "for labels the model doesn't have are kept with both. Secondary and "
+        "human tags are always used. Default all",
+    )
+    parser.add_argument(
         "--split-file",
         default=None,
         help="Split the dataset using clip ids specified in this file",

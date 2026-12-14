@@ -77,6 +77,7 @@ from tfdataset import (
     get_excluded_labels,
     EMBEDDING_SHAPE,
     set_specific_by_count,
+    combine_counts,
     N_MELS,
     BREAK_FREQ,
     EVALUATED_LABELS,
@@ -2305,7 +2306,8 @@ def init_labels(data_dir, **args):
         meta = json.load(f)
 
     labels.update(meta.get("labels", []))
-    second_meta = None
+    # every dataset's meta, their counts are combined to choose the labels
+    all_metas = [meta]
     if second_data_dir is not None:
         logging.info("Loading second metadata %s", second_data_dir)
         file = second_data_dir / "training-meta.json"
@@ -2313,6 +2315,7 @@ def init_labels(data_dir, **args):
             second_meta = json.load(f)
         second_labels = set(second_meta.get("labels", []))
         labels.update(second_labels)
+        all_metas.append(second_meta)
 
     if args.get("extra_datasets"):
         for extra_ds in args["extra_datasets"]:
@@ -2322,6 +2325,7 @@ def init_labels(data_dir, **args):
                 extra_meta = json.load(f)
             second_labels = set(extra_meta.get("labels", []))
             labels.update(second_labels)
+            all_metas.append(extra_meta)
     human_dataset_dir = None
     if args.get("human_dataset_dir") is not None:
         human_dataset_dir = args.get("human_dataset_dir")
@@ -2331,10 +2335,11 @@ def init_labels(data_dir, **args):
             extra_meta = json.load(f)
         second_labels = set(extra_meta.get("labels", []))
         labels.update(second_labels)
+        all_metas.append(extra_meta)
 
-    set_specific_by_count(meta)
-    if second_meta is not None:
-        set_specific_by_count(second_meta)
+    # labels are trained when all the datasets together have enough data, e.g.
+    # skylar only has enough in the xeno-canto extra dir
+    set_specific_by_count(combine_counts(all_metas))
 
     labels = list(labels)
 

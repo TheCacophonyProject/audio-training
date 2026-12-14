@@ -67,6 +67,37 @@ def set_merge_labels(new_merge):
     logging.info("Set merge %s", new_merge)
 
 
+COUNT_SPLITS = ["train", "validation", "test"]
+COUNT_KEYS = ["sample_counts", "rec_counts"]
+
+
+def combine_counts(metas):
+    """A meta with the counts of all the metas summed per split and label, for
+    set_specific_by_count to choose labels from all the datasets together.
+
+    Counts of a split are {"sample_counts": {label: n}, "rec_counts": ...}, or
+    in older datasets (e.g. the animal ones) just {label: n}, which are taken
+    as sample counts as those have no recording counts
+    """
+    combined = {s: {k: {} for k in COUNT_KEYS} for s in COUNT_SPLITS}
+    labels = set()
+    for meta in metas:
+        labels.update(meta.get("labels", []))
+        for split, split_counts in (meta.get("counts") or {}).items():
+            if split not in combined or not split_counts:
+                continue
+            if any(k in split_counts for k in COUNT_KEYS):
+                by_key = {k: split_counts.get(k) or {} for k in COUNT_KEYS}
+            else:
+                by_key = {"sample_counts": split_counts}
+            for key, label_counts in by_key.items():
+                total = combined[split][key]
+                for label, n in label_counts.items():
+                    if isinstance(n, (int, float)):
+                        total[label] = total.get(label, 0) + n
+    return {"counts": combined, "labels": sorted(labels)}
+
+
 def set_specific_by_count(meta):
     counts = meta["counts"]
     training = counts["train"]["sample_counts"]
@@ -139,7 +170,7 @@ def set_specific_by_count(meta):
 
     labels_with_data = []
     for label, count in training.items():
-        rec_count = training_rec[label]
+        rec_count = training_rec.get(label, 0)
         if label not in validation:
             continue
         val_count = validation[label]
