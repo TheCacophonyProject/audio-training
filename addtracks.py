@@ -640,7 +640,7 @@ class CacophonyModel:
         return True
 
 
-def setup_gpu(tf_cpu=False):
+def setup_gpu(tf_cpu=False, tf_gpu_memory=None):
     """Called before any tensorflow model is loaded, as tensorflow's devices
     can't be changed once it has used them"""
     try:
@@ -652,9 +652,18 @@ def setup_gpu(tf_cpu=False):
             tf.config.set_visible_devices([], "GPU")
             logging.info("TensorFlow models on the CPU")
             return
-        # tf takes all gpu memory by default, leave some for birdnet and perch
+        # tf takes all gpu memory by default, leave some for birdnet and perch.
+        # Growing alone isn't enough, it grows while compiling the model (to
+        # over 5GB) and never gives it back, so BirdNET's workers ran out
         for gpu in tf.config.list_physical_devices("GPU"):
-            tf.config.experimental.set_memory_growth(gpu, True)
+            if tf_gpu_memory:
+                tf.config.set_logical_device_configuration(
+                    gpu,
+                    [tf.config.LogicalDeviceConfiguration(memory_limit=tf_gpu_memory)],
+                )
+                logging.info("TensorFlow limited to %sMB of GPU memory", tf_gpu_memory)
+            else:
+                tf.config.experimental.set_memory_growth(gpu, True)
     except Exception:
         logging.exception("Could not set up tensorflow's gpus")
 
@@ -812,6 +821,13 @@ def main():
         "still uses --device",
     )
     parser.add_argument(
+        "--tf-gpu-memory",
+        type=int,
+        default=2048,
+        help="MB of GPU memory the TensorFlow models may use, the rest is left "
+        "for BirdNET's workers (about 1.1GB each). 0 to let it grow instead",
+    )
+    parser.add_argument(
         "--birdnet-length",
         type=float,
         help="BirdNET window seconds, read from the model by default",
@@ -838,7 +854,7 @@ def main():
         signal_and_rms_only(args)
         return
 
-    setup_gpu(args.tf_cpu)
+    setup_gpu(args.tf_cpu, args.tf_gpu_memory)
     # each model is loaded once for the whole directory
     cacophony = None if args.no_cacophony else CacophonyModel(args)
     birdnet = None if args.no_birdnet else BirdNet(args)
