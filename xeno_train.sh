@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tag the xeno-canto downloads, build them and fine-tune spectv14Cap5000Xenov2-full
-# (--label-cap 5000) with the xeno build as an extra dir. Secondary birds go on
-# their own 3s BirdNET window tracks and tracks are shrunk to where their bird
-# was found, see scripts/xeno_auto_tags.py.
+# Tag the xeno-canto downloads, build them and train from scratch as
+# spectv14Cap5000Xenov2-full was (--label-cap 5000, 25 epochs) with the xeno
+# build as an extra dir, so labels only xeno-canto has enough of (e.g. skylar)
+# are trained. Secondary birds go on their own 3s BirdNET window tracks and
+# tracks are shrunk to where their bird was found, see scripts/xeno_auto_tags.py.
 # Run on cp with nothing else training.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -42,8 +43,7 @@ python3 build.py -d "$XENO_DIR" --no-test --tag-from both "$XENO_OUT" &> logs/xe
 # --extra-dirs replaces train.sh's so the animal dirs are repeated, the run
 # name goes last
 ./train.sh \
-    -w $CHECKPOINTS/$BASE/val_pr_auc.weights.h5 \
-    --lr 1e-4 --epochs 10 --patience 8 \
+    --epochs 25 --patience 8 \
     --label-cap 5000 \
     --noise-dirs \
         "$TRAINING_DIR/noise" \
