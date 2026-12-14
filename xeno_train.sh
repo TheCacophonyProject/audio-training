@@ -23,11 +23,13 @@ python3 scripts/xeno_auto_tags.py "$XENO_DIR"/* --restore-only \
 # tracks, BirdNET and model scores. BirdNET windows overlap 2s (one at most
 # every 1s) so a window track is close to where its bird is, --redo-birdnet
 # redoes tracks done with the old 1s overlap. --overwrite replaces the old
-# spectv14Cap scores, the thresholds below are $BASE's
+# spectv14Cap scores, the thresholds below are $BASE's. The cacophony model
+# (TensorFlow) runs on the second GPU, BirdNET on the first
 python3 addtracks.py "$XENO_DIR" \
     --model $CHECKPOINTS/$BASE/$BASE.keras \
     --overwrite \
     --birdnet-overlap 2 --redo-birdnet \
+    --tf-gpu 1 \
     --no-perch \
     &> logs/xeno-addtracks.txt
 

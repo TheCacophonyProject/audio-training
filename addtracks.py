@@ -640,7 +640,7 @@ class CacophonyModel:
         return True
 
 
-def setup_gpu(tf_cpu=False, tf_gpu_memory=None):
+def setup_gpu(tf_cpu=False, tf_gpu_memory=None, tf_gpu=None):
     """Called before any tensorflow model is loaded, as tensorflow's devices
     can't be changed once it has used them"""
     try:
@@ -652,10 +652,16 @@ def setup_gpu(tf_cpu=False, tf_gpu_memory=None):
             tf.config.set_visible_devices([], "GPU")
             logging.info("TensorFlow models on the CPU")
             return
+        gpus = tf.config.list_physical_devices("GPU")
+        if tf_gpu is not None:
+            # only this gpu, so BirdNET can have the others to itself
+            gpus = [gpus[tf_gpu]]
+            tf.config.set_visible_devices(gpus, "GPU")
+            logging.info("TensorFlow models on %s", gpus[0].name)
         # tf takes all gpu memory by default, leave some for birdnet and perch.
         # Growing alone isn't enough, it grows while compiling the model (to
         # over 5GB) and never gives it back, so BirdNET's workers ran out
-        for gpu in tf.config.list_physical_devices("GPU"):
+        for gpu in gpus:
             if tf_gpu_memory:
                 tf.config.set_logical_device_configuration(
                     gpu,
@@ -813,12 +819,23 @@ def main():
     parser.add_argument("--no-cacophony", action="store_true")
     parser.add_argument("--birdnet-version", default="3.0", choices=["2.4", "3.0"])
     parser.add_argument("--backend", default="pt")
-    parser.add_argument("--device", default="GPU", help="BirdNET device, CPU or GPU")
+    parser.add_argument(
+        "--device",
+        default="GPU",
+        help="BirdNET device, CPU or GPU (the first, GPU:N for another if the "
+        "installed birdnet supports it). See --tf-gpu to keep them apart",
+    )
     parser.add_argument(
         "--tf-cpu",
         action="store_true",
         help="Run the TensorFlow models (cacophony, perch) on the CPU, BirdNET "
         "still uses --device",
+    )
+    parser.add_argument(
+        "--tf-gpu",
+        type=int,
+        help="Index of the only GPU the TensorFlow models (cacophony, perch) "
+        "use, e.g. 1 to leave the first to BirdNET. Default all",
     )
     parser.add_argument(
         "--tf-gpu-memory",
@@ -854,7 +871,7 @@ def main():
         signal_and_rms_only(args)
         return
 
-    setup_gpu(args.tf_cpu, args.tf_gpu_memory)
+    setup_gpu(args.tf_cpu, args.tf_gpu_memory, args.tf_gpu)
     # each model is loaded once for the whole directory
     cacophony = None if args.no_cacophony else CacophonyModel(args)
     birdnet = None if args.no_birdnet else BirdNet(args)
