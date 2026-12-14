@@ -278,23 +278,39 @@ class BirdNet:
 
     def session_predict(self, arrays):
         """predict_arrays starts and stops birdnet's worker processes on every
-        call, so keep one session open for the whole run"""
-        if self.session is None:
-            args = self.args
-            self.session = self.model.predict_session(
-                top_k=None,
-                default_confidence_threshold=args.min_conf,
-                device=args.device,
-                n_workers=args.workers,
-                batch_size=args.batch_size,
-            )
-            self.session.__enter__()
-        return self.session.run_arrays(arrays).to_structured_array()
+        call, so keep one session open for the whole run. If one of its
+        processes dies the session can't run again, so start a new one and
+        retry once"""
+        for attempt in range(2):
+            if self.session is None:
+                args = self.args
+                self.session = self.model.predict_session(
+                    top_k=None,
+                    default_confidence_threshold=args.min_conf,
+                    device=args.device,
+                    n_workers=args.workers,
+                    batch_size=args.batch_size,
+                )
+                self.session.__enter__()
+            try:
+                return self.session.run_arrays(arrays).to_structured_array()
+            except Exception:
+                logging.exception(
+                    "BirdNET session failed on %s inputs, starting a new one",
+                    len(arrays),
+                )
+                self.close()
+                if attempt:
+                    raise
 
     def close(self):
         if self.session is not None:
-            self.session.__exit__(None, None, None)
-            self.session = None
+            session, self.session = self.session, None
+            try:
+                session.__exit__(None, None, None)
+            except Exception:
+                # a session whose processes died may not close cleanly
+                logging.exception("Closing the BirdNET session failed")
 
     def window_length(self):
         # read the context length off the model's own output segments
