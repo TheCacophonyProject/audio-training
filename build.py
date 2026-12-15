@@ -217,6 +217,44 @@ def recording_day_bin(sample, rec_by_id):
     return f"{sample.bin_id}-rec:{sample.rec_id}-day:{day}"
 
 
+def split_held_out(dataset, split):
+    """Every recording to train except those a split file (an earlier build's
+    training-split.json) has in validation or test, or that share a split key
+    (station, site...) with one it has there, which are left out. For data
+    only added to training, e.g. auto tagged recordings (--auto-tags only),
+    so nothing held out by the main build gets into training"""
+    recs = split["recs"]
+    held = {str(r): name for name in ("validation", "test") for r in recs.get(name, [])}
+    in_train = {str(r) for r in recs.get("train", [])}
+    held_keys = {
+        r.split_key for r in dataset.recs.values() if str(r.id) in held and r.split_key
+    }
+    train = AudioDataset("train", dataset.config)
+    train.enable_augmentation = True
+    datasets = [
+        train,
+        AudioDataset("validation", dataset.config),
+        AudioDataset("test", dataset.config),
+    ]
+    counts = Counter()
+    for rec_id, rec in list(dataset.recs.items()):
+        if str(rec_id) in held:
+            counts[f"in split {held[str(rec_id)]}"] += 1
+            continue
+        if str(rec_id) not in in_train and rec.split_key in held_keys:
+            counts["shares a validation / test split key"] += 1
+            continue
+        counts["train"] += 1
+        train.add_recording(rec)
+        dataset.remove_rec(rec_id)
+    logging.info(
+        "Held out split: %s validation / test split keys, recordings %s",
+        len(held_keys),
+        dict(counts),
+    )
+    return datasets
+
+
 def rebin_split_bins(datasets, rest):
     """A split file only has recording ids, so a bin split_large_bins spread
     over the sets when it was made comes back as one bin in several sets.
@@ -1319,7 +1357,10 @@ def main():
     # dataset.load_meta()
     # return
     datasets = None
-    if args.split_file:
+    if args.held_out_split:
+        with open(args.held_out_split) as f:
+            datasets = split_held_out(dataset, json.load(f))
+    elif args.split_file:
         logging.info("Splitting by %s", args.split_file)
         with open(args.split_file, "r") as t:
             # add in some metadata stats
@@ -1330,8 +1371,9 @@ def main():
         logging.info("Remaining samples")
         dataset.print_sample_counts()
 
-    logging.info("Splitting randomly")
-    datasets = split_randomly(dataset, datasets=datasets, no_test=args.no_test)
+    if not args.held_out_split:
+        logging.info("Splitting randomly")
+        datasets = split_randomly(dataset, datasets=datasets, no_test=args.no_test)
     logging.info("Remaining samples")
     dataset.print_sample_counts()
 
@@ -1761,7 +1803,7 @@ def parse_args():
         "--tag-from",
         action="append",
         choices=["birdnet", "cacophony", "both"],
-        help="Only use automatic tags (xeno_auto_tags.py) found by this, repeat "
+        help="Only use automatic tags (auto_tagger.py) found by this, repeat "
         "for more e.g. --tag-from both --tag-from birdnet. both for tags "
         "BirdNET and the cacophony model agree on. BirdNET tags "
         "for labels the model doesn't have are kept with both, animals (sheep, "
@@ -1773,6 +1815,21 @@ def parse_args():
         type=lambda v: [l for l in v.split(",") if l],
         help="Comma separated labels e.g. sonthr1,yellow2 that --tag-from "
         "applies to, other labels' automatic tags are all used. Default all labels",
+    )
+    parser.add_argument(
+        "--auto-tags",
+        choices=["ignore", "include", "only"],
+        default="ignore",
+        help="Tags from scripts/auto_tagger.py: ignore them (default, e.g. the "
+        "main build), include them (xeno-canto) or only make samples from "
+        "tracks with them, other tracks' labels still go on samples they "
+        "overlap (our own recordings auto tagged)",
+    )
+    parser.add_argument(
+        "--held-out-split",
+        help="An earlier build's training-split.json: every recording goes to "
+        "train except those it has in validation or test, or sharing their "
+        "split key, which are left out. In place of a random split",
     )
     parser.add_argument(
         "--split-file",

@@ -1,4 +1,4 @@
-"""Tally the tags xeno_auto_tags.py put on the tracks of xeno-canto metadata.
+"""Tally the tags auto_tagger.py put on the tracks of xeno-canto metadata.
 
 Counts tracks per label by where the tag came from ("from": cacophony,
 birdnet or both, "other" for tags without "from" e.g. human ones), split into

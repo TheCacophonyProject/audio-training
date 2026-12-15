@@ -140,9 +140,14 @@ class Config:
         self.presence_overlap = args.get("presence_overlap", 1.5)
         # seeds random generation so a dataset build can be reproduced exactly
         self.seed = args.get("seed")
-        # only keep automatic tags (xeno_auto_tags.py) whose "from" is one of
+        # only keep automatic tags (auto_tagger.py) whose "from" is one of
         # these, e.g. ["both"], None keeps all. See Track.keep_tag
         self.tag_from = args.get("tag_from")
+        # scripts/auto_tagger.py's tags: "ignore" them, "include" them with any
+        # other tags, or "only" make samples from tracks with them (human
+        # tagged tracks still label samples they overlap). build.py defaults to
+        # ignore, so they never reach a dataset unless asked for
+        self.auto_tags = args.get("auto_tags", "include")
         # only filter these labels' tags by tag_from, None filters all
         self.tag_from_labels = args.get("tag_from_labels")
 
@@ -664,6 +669,7 @@ class Recording:
                 ),
                 tag_from=getattr(config, "tag_from", None),
                 tag_from_labels=getattr(config, "tag_from_labels", None),
+                auto_tags=getattr(config, "auto_tags", "include"),
             )
             if confirmed:
                 t.confirmed = True
@@ -813,7 +819,7 @@ class Recording:
         else:
             tracks = [t for t in self.tracks if for_label in t.human_tags]
 
-        tracks = [t for t in tracks if not t.rms_filtered]
+        tracks = [t for t in tracks if not t.rms_filtered and not t.context_only]
         # confirmed tracks' presence windows on the original recording's
         # timeline, once per source track (its confirmed tracks share them):
         # [(filename, offset_start, ebird id, text label, start, end)]
@@ -1272,10 +1278,19 @@ def load_features(signal, sr):
     return short_features, mid_features
 
 
+AUTO_SOURCE = "auto_tagger"
+
+
+def is_auto_tag(tag):
+    """A tag scripts/auto_tagger.py made, "source": "auto_tagger" ("automatic":
+    false so it is read as a label). Older ones only have a "from" key"""
+    return tag.get("source") == AUTO_SOURCE or "from" in tag
+
+
 def keep_tag(tag, tag_from, tag_from_labels=None):
     """Whether to use a tag with tag_from (e.g. ["both"]) only keeping tags
     found by those sources ("from" birdnet, cacophony or both, set by
-    xeno_auto_tags.py). With tag_from_labels only those labels' tags are
+    auto_tagger.py). With tag_from_labels only those labels' tags are
     filtered, e.g. sonthr1 whose BirdNET only tags were poor, others are kept
     whatever found them as on some (rebdot1, rettro) BirdNET hardly ever
     agrees with the model. Tags without "from" (human ones) and secondary tags
@@ -1312,6 +1327,7 @@ class Track:
         filter_rms=True,
         tag_from=None,
         tag_from_labels=None,
+        auto_tags="include",
     ):
         self.rec = rec
         self.filename = filename
@@ -1321,7 +1337,7 @@ class Track:
         self.end = metadata["end"]
         self.og_start = self.start
         self.og_end = self.end
-        # exactly the audio a model (e.g. BirdNET) judged (xeno_auto_tags.py
+        # exactly the audio a model (e.g. BirdNET) judged (auto_tagger.py
         # --window-tracks), so it is its own sample, never trimmed, and only
         # samples holding (nearly) all of it get its secondary tags
         self.window_track = bool(metadata.get("window_track"))
@@ -1377,9 +1393,19 @@ class Track:
         # labels, kept apart as where they are in the clip is unknown
         self.secondary_tags = set()
         tags = metadata.get("tags", [])
+        # has a label from an auto tag
+        self.auto_tagged = False
         for tag in tags:
+            auto = is_auto_tag(tag)
+            if auto and auto_tags == "ignore":
+                continue
             if keep_tag(tag, tag_from, tag_from_labels):
                 self.add_tag(tag)
+                if auto and not tag.get("secondary"):
+                    self.auto_tagged = True
+        # with auto_tags "only" a track without auto tags makes no samples, but
+        # its labels are still given to samples of tracks it overlaps
+        self.context_only = auto_tags == "only" and not self.auto_tagged
         from birdsconfig import (
             ALL_BIRDS,
             ANIMAL_LABELS,
@@ -1419,7 +1445,7 @@ class Track:
         if len(self.human_tags) == 0:
             return
 
-        # a shortened track (e.g. xeno_auto_tags.py --shrink-tracks) keeps the
+        # a shortened track (e.g. auto_tagger.py --shrink-tracks) keeps the
         # rms data of its original times, only use its own
         metadata = rms_for_track(metadata)
         start, end, rms, noise_removed, frame_length, best_offset = rms_best_segment(

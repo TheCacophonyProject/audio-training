@@ -1,7 +1,23 @@
-"""Tag the tracks of downloaded xeno-canto recordings from their BirdNET and
-cacophony model predictions (added by addtracks.py).
+"""Tag recordings from their BirdNET and cacophony model predictions (added by
+addtracks.py): downloaded xeno-canto recordings by their folder's bird, or with
+--agreed-windows any recordings (e.g. our own) by the birds both models agree
+on. Every tag and track it makes has "source": "auto_tagger" and "automatic":
+false, build.py --auto-tags decides whether they are used.
 
-Each folder's name is the label its recordings are for, e.g. xenocanto/yellow2.
+--agreed-windows: for each BirdNET window (3s) of a track with no human tag
+where BirdNET (>= --birdnet-threshold) and the model (a window overlapping at
+least half of it scoring >= the label's threshold) find the same bird, a new
+track of exactly that window is made with those birds, and any other bird
+BirdNET finds in the window (>= --secondary-threshold) as secondary. The
+recording's own tracks are left as they are, as are tracks with a human tag.
+Folders are searched recursively.
+
+BirdNET birds the geo model doesn't expect where and when a recording was made
+(the eBird codes addtracks.py saves in birdnet_geo) are ignored, except a
+xeno-canto recording's own bird. Recordings with no saved geo list aren't
+filtered, --no-geo turns it off.
+
+Otherwise each folder's name is the label its recordings are for, e.g. xenocanto/yellow2.
 A track is tagged with that label when BirdNET or the model finds it:
 
   BirdNET  a detection on the track >= --birdnet-threshold whose species maps to
@@ -25,7 +41,7 @@ A secondary bird is often in only part of a track, so tagging the whole track
 labels audio it isn't in. --window-tracks instead puts each secondary BirdNET
 finds on a new track of exactly the BirdNET window (3s) it was found in, with
 the track's main tags that were found in that window: by BirdNET in it, or by
-the model in a window overlapping at least half of it ("generated_by": "xeno_auto_tags", "source_track"
+the model in a window overlapping at least half of it ("generated_by": "auto_tagger", "source_track"
 the track it came from, its BirdNET results and its rms data for the window).
 The window is the audio BirdNET judged, so a sample of it has the bird.
 --shrink-tracks shortens a track with main tags to the windows (BirdNET's or the
@@ -36,7 +52,7 @@ original_end, e.g. a 10-16s track whose bird is only found at 10-13s becomes
 Every run first removes the tracks it made before and gives shrunk tracks their
 original times back, so it can be re-run with other settings.
 
-python3 scripts/xeno_auto_tags.py /data/audio-data/xenocanto/* \\
+python3 scripts/auto_tagger.py /data/audio-data/xenocanto/* \\
     --thresholds ~/cacophony/classifier-data/audio-training/spect/v14/spectv14Cap5000/confusion-val_loss-thresholds-matches.npz \\
     --both-tags --window-tracks --shrink-tracks
 """
@@ -58,8 +74,12 @@ MODEL_LABEL = {"sheep": "animal", "goat": "animal"}
 # a window track gets a main tag the model found in a window overlapping at
 # least this fraction of it, the model's windows don't line up with BirdNET's
 MIN_MODEL_OVERLAP = 0.5
-# marks the tracks this script makes, so a re-run can remove them
-GENERATED_BY = "xeno_auto_tags"
+# marks the tracks this script makes, so a re-run can remove them, and the
+# "source" of every tag and track it makes, see build.py --auto-tags
+GENERATED_BY = "auto_tagger"
+SOURCE = "auto_tagger"
+# what it was called before, its tracks are removed too
+OLD_GENERATED_BY = {"xeno_auto_tags"}
 # rms data per frame from the track's rms start (rmsdata.py), sliced for a
 # window track, and the settings it was made with, copied
 RMS_LISTS = ["upper_rms", "noise_rms", "bird_rms", "track_rms"]
@@ -136,7 +156,13 @@ def model_windows(track, labels, thresholds, default):
 
 def make_tag(label, birdnet, model, secondary, model_labels):
     source = "both" if birdnet and model else "birdnet" if birdnet else "cacophony"
-    tag = {"from": source, "automatic": False, "what": label, "ebird_id": label}
+    tag = {
+        "from": source,
+        "source": SOURCE,
+        "automatic": False,
+        "what": label,
+        "ebird_id": label,
+    }
     if model_labels:
         # whether the model could have found it too, build.py --tag-from both
         # keeps BirdNET's tags of labels it couldn't
@@ -146,14 +172,22 @@ def make_tag(label, birdnet, model, secondary, model_labels):
     return tag
 
 
+def auto_tag(tag):
+    # one this script made, older ones only have "from"
+    return tag.get("source") == SOURCE or "from" in tag
+
+
 def restore(tracks):
-    """The tracks without the ones this script made, shrunk ones with their
-    original times back"""
-    kept = [t for t in tracks if t.get("generated_by") != GENERATED_BY]
+    """The tracks without the ones this script made or its tags, shrunk ones
+    with their original times back"""
+    made = OLD_GENERATED_BY | {GENERATED_BY}
+    kept = [t for t in tracks if t.get("generated_by") not in made]
     for t in kept:
         if "original_start" in t:
             t["start"] = t.pop("original_start")
             t["end"] = t.pop("original_end")
+        if t.get("tags"):
+            t["tags"] = [g for g in t["tags"] if not auto_tag(g)]
     return kept
 
 
@@ -190,6 +224,109 @@ def shrink(track, windows):
     return cut
 
 
+def human_tagged(track):
+    """A tag a person gave, not one from a model (cacophony's AI tags are
+    "automatic") or this script"""
+    return any(
+        not t.get("automatic") and not auto_tag(t) for t in track.get("tags") or []
+    )
+
+
+def make_window(track, start, end, tags):
+    """A track of exactly the BirdNET window start - end of track"""
+    window = {
+        "id": None,
+        "start": start,
+        "end": end,
+        "minFreq": track.get("minFreq"),
+        "maxFreq": track.get("maxFreq"),
+        "automatic": False,
+        "source": SOURCE,
+        "generated_by": GENERATED_BY,
+        # the build samples exactly this window, see audiodataset
+        "window_track": True,
+        "source_track": track.get("id"),
+        "tags": tags,
+        "birdnet": [
+            d
+            for d in track.get("birdnet") or []
+            if d["start"] == start and d["end"] == end
+        ],
+    }
+    for k in ("birdnet_model", "birdnet_stride"):
+        if k in track:
+            window[k] = track[k]
+    window.update(window_rms(track, start, end))
+    return window
+
+
+def geo_allowed(meta, a):
+    """The training codes of the birds the geo model expects where and when the
+    recording was made (addtracks.py saves them in birdnet_geo), None if it has
+    none saved or with --no-geo, then nothing is filtered"""
+    geo = meta.get("birdnet_geo") or {}
+    if a.no_geo or geo.get("species") is None:
+        return None
+    return {bc.training_code(c) for c in geo["species"]}
+
+
+def geo_filter(windows, allowed, counts, keep=()):
+    """The BirdNET windows without birds the geo model doesn't expect there,
+    except those in keep (e.g. a xeno-canto recording's own bird)"""
+    if allowed is None:
+        return windows
+    out = {}
+    for w, found in windows.items():
+        kept = {}
+        for code, conf in found.items():
+            if code in allowed or code in keep:
+                kept[code] = conf
+            else:
+                counts[("not in geo", code)] += 1
+        out[w] = kept
+    return out
+
+
+def agreed_windows(track, a, thresholds, taxonomy, model_labels, allowed, counts):
+    """[(start, end, tags)] of the track's BirdNET windows where BirdNET and the
+    model find the same bird, its tags those birds and as secondary the other
+    birds BirdNET finds there"""
+    windows = birdnet_windows(
+        track, taxonomy, "", None, min(a.birdnet_threshold, a.secondary_threshold)
+    )
+    windows = geo_filter(windows, allowed, counts)
+    model_wins = [
+        (w["start"], w["end"], w["scores"])
+        for r in track.get("cacophony-model") or []
+        for w in r["windows"]
+    ]
+    out = []
+    for (start, end), found in sorted(windows.items()):
+
+        def model_has(code, start=start, end=end):
+            label = MODEL_LABEL.get(code, code)
+            threshold = thresholds.get(label, a.default_threshold)
+            return any(
+                min(end, m_end) - max(start, m_start) >= MIN_MODEL_OVERLAP * (end - start)
+                and scores.get(label, 0.0) >= threshold
+                for m_start, m_end, scores in model_wins
+            )
+
+        agreed = sorted(
+            c
+            for c, v in found.items()
+            if v >= a.birdnet_threshold and c not in NOT_BIRDS and model_has(c)
+        )
+        if not agreed:
+            continue
+        tags = [make_tag(c, True, True, False, model_labels) for c in agreed]
+        for c in sorted(found):
+            if c not in agreed and c not in NOT_BIRDS and found[c] >= a.secondary_threshold:
+                tags.append(make_tag(c, True, model_has(c), True, model_labels))
+        out.append((start, end, tags))
+    return out
+
+
 def tag_recording(txt, label, a, thresholds, taxonomy, counts):
     with open(txt) as f:
         meta = json.load(f)
@@ -201,14 +338,42 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
             with open(txt, "w") as f:
                 json.dump(meta, f, indent=4)
         return
-    target_scientific = meta.get("additionalMetadata", {}).get("scientific", "").lower()
+    # cacophony recordings have "additionalMetadata": "" rather than a dict
+    extra = meta.get("additionalMetadata")
+    extra = extra if isinstance(extra, dict) else {}
+    target_scientific = (extra.get("scientific") or "").lower()
     model_label = MODEL_LABEL.get(label, label)
     # the model's labels, from its scores on any track
     model_labels = {l for t in tracks for l in model_scores(t)}
     ids = [t.get("id") for t in tracks]
     next_id = max(ids) + 1 if ids and all(isinstance(i, int) for i in ids) else None
     window_list = []
-    for track in tracks:
+    allowed = geo_allowed(meta, a)
+    if a.agreed_windows:
+        # our own recordings' track ids are database ids, so the windows get
+        # ids that can't clash with them
+        next_id = None
+        made = set()
+        for track in tracks:
+            if human_tagged(track):
+                counts[("human tagged", "")] += 1
+                continue
+            for start, end, wtags in agreed_windows(
+                track, a, thresholds, taxonomy, model_labels, allowed, counts
+            ):
+                if (start, end) in made:
+                    # overlapping tracks share BirdNET windows
+                    continue
+                made.add((start, end))
+                for t in wtags:
+                    kind = "window secondary" if t.get("secondary") else "agreed"
+                    counts[(kind, t["what"])] += 1
+                window_list.append(make_window(track, start, end, wtags))
+    for track in [] if a.agreed_windows else tracks:
+        if human_tagged(track):
+            # someone has tagged it, e.g. a cacophony recording, leave it be
+            counts[("human tagged", "")] += 1
+            continue
         scores = model_scores(track)
         windows = birdnet_windows(
             track,
@@ -217,6 +382,8 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
             label,
             min(a.birdnet_threshold, a.secondary_threshold),
         )
+        # the folder's own bird was recorded there, never filtered
+        windows = geo_filter(windows, allowed, counts, keep={label})
         bn = birdnet_found(windows, a.birdnet_threshold)
         model = model_found(scores, thresholds, a.default_threshold)
         model_target = scores.get(model_label, 0.0) >= thresholds.get(
@@ -300,35 +467,13 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
                 for bird in birds:
                     wtags.append(make_tag(bird, True, bird in model, True, model_labels))
                     counts[("window secondary", wtags[-1]["from"])] += 1
-                window = {
-                    "id": None,
-                    "start": start,
-                    "end": end,
-                    "minFreq": track.get("minFreq"),
-                    "maxFreq": track.get("maxFreq"),
-                    "automatic": True,
-                    "generated_by": GENERATED_BY,
-                    # the build samples exactly this window, see audiodataset
-                    "window_track": True,
-                    "source_track": track.get("id"),
-                    "tags": wtags,
-                    "birdnet": [
-                        d
-                        for d in track.get("birdnet") or []
-                        if d["start"] == start and d["end"] == end
-                    ],
-                }
-                for k in ("birdnet_model", "birdnet_stride"):
-                    if k in track:
-                        window[k] = track[k]
-                window.update(window_rms(track, start, end))
-                window_list.append(window)
+                window_list.append(make_window(track, start, end, wtags))
 
     for i, window in enumerate(window_list):
         if next_id is not None:
             window["id"] = next_id + i
         else:
-            window["id"] = f"{window['source_track']}_w{i}"
+            window["id"] = f"{window['source_track']}_auto{i}"
     meta[key] = tracks + window_list
     counts[("tracks", "")] += len(tracks)
     counts[("window tracks", "")] += len(window_list)
@@ -388,6 +533,19 @@ def main():
         "tracks their original times back, e.g. before addtracks.py redoes "
         "BirdNET on the tracks",
     )
+    p.add_argument(
+        "--agreed-windows",
+        action="store_true",
+        help="Tag no folder's bird, only make tracks of the BirdNET windows where "
+        "BirdNET and the model agree on a bird (e.g. for our own recordings), "
+        "folders are searched recursively",
+    )
+    p.add_argument(
+        "--no-geo",
+        action="store_true",
+        help="Don't drop BirdNET birds the geo model doesn't expect at the "
+        "recording's location and week (addtracks.py saves them in birdnet_geo)",
+    )
     p.add_argument("--dry-run", action="store_true", help="Count, don't write")
     a = p.parse_args()
     if a.secondary_threshold is None:
@@ -397,7 +555,9 @@ def main():
     taxonomy = bc.load_taxonomy(a.taxonomy)
     groups = {}
     for d in map(Path, a.dirs):
-        if d.is_dir():
+        if d.is_dir() and a.agreed_windows:
+            groups.setdefault("agreed", []).extend(sorted(d.rglob("*.txt")))
+        elif d.is_dir():
             groups.setdefault(d.name, []).extend(sorted(d.glob("*.txt")))
         elif d.suffix == ".txt":
             groups.setdefault(a.label or d.resolve().parent.name, []).append(d)
@@ -413,6 +573,20 @@ def main():
                 print(f"{txt} skipped: {e!r}", flush=True)
         tagged = {k[1]: v for k, v in counts.items() if k[0] == label}
         secondary = {k[1]: v for k, v in counts.items() if k[0] == "secondary"}
+        not_geo = {k[1]: v for k, v in counts.items() if k[0] == "not in geo"}
+        if not_geo:
+            print(
+                f"  BirdNET birds dropped as the geo model doesn't expect them there"
+                f" (windows): {dict(sorted(not_geo.items(), key=lambda kv: -kv[1]))}",
+                flush=True,
+            )
+        if counts[("human tagged", "")]:
+            print(
+                f"  {counts[('human tagged', '')]} human tagged tracks left as they were",
+                flush=True,
+            )
+        if a.agreed_windows:
+            tagged, secondary = {}, {}
         print(
             f"{label}: {counts[('tracks', '')]} tracks, {sum(tagged.values())} tagged"
             f" {tagged}, {sum(secondary.values())} secondary tags {secondary}",
@@ -421,7 +595,17 @@ def main():
         both = {k[1]: v for k, v in counts.items() if k[0] == "both-only"}
         if a.both_tags:
             print(f"  tagged only by both models agreeing: {both}", flush=True)
-        if a.window_tracks:
+        if a.agreed_windows:
+            agreed = {k[1]: v for k, v in counts.items() if k[0] == "agreed"}
+            window_secondary = {
+                k[1]: v for k, v in counts.items() if k[0] == "window secondary"
+            }
+            print(
+                f"  {counts[('window tracks', '')]} agreed window tracks {agreed},"
+                f" secondaries {window_secondary}",
+                flush=True,
+            )
+        elif a.window_tracks:
             window_secondary = {
                 k[1]: v for k, v in counts.items() if k[0] == "window secondary"
             }

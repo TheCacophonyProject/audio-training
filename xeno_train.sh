@@ -3,7 +3,8 @@
 # spectv14Cap5000Xenov2-full was (--label-cap 5000, 25 epochs) with the xeno
 # build as an extra dir, so labels only xeno-canto has enough of (e.g. skylar)
 # are trained. Secondary birds go on their own 3s BirdNET window tracks and
-# tracks are shrunk to where their bird was found, see scripts/xeno_auto_tags.py.
+# tracks are shrunk to where their bird was found, see scripts/auto_tagger.py.
+# The build ignores auto_tagger's tags unless --auto-tags include.
 # Run on cp with nothing else training.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,9 +16,9 @@ CHECKPOINTS=train/checkpoints
 BASE=spectv14Cap5000Xenov2-full
 NAME=spectv14Cap5000Xenov4
 
-# undo an earlier xeno_auto_tags run (window tracks, shrunk tracks) so
+# undo an earlier auto_tagger run (window tracks, shrunk tracks) so
 # addtracks sees the original tracks
-# python3 scripts/xeno_auto_tags.py "$XENO_DIR"/* --restore-only \
+# python3 scripts/auto_tagger.py "$XENO_DIR"/* --restore-only \
 #     &> logs/xeno-restore.txt
 
 # tracks, BirdNET and model scores. BirdNET windows overlap 2s (one at most
@@ -33,7 +34,7 @@ NAME=spectv14Cap5000Xenov4
 #     --no-perch \
 #     &> logs/xeno-addtracks.txt
 
-# python3 scripts/xeno_auto_tags.py "$XENO_DIR"/* \
+# python3 scripts/auto_tagger.py "$XENO_DIR"/* \
 #     --thresholds $CHECKPOINTS/$BASE/confusion-val_loss-thresholds-matches.npz \
 #     --both-tags --window-tracks --shrink-tracks \
 #     &> logs/xeno-auto-tags.txt
@@ -41,7 +42,7 @@ NAME=spectv14Cap5000Xenov4
 # no test set so the test set is the same as spectv14Cap5000's. sonthr1 only
 # from tags BirdNET and the model agree on as BirdNET alone over tagged it,
 # other labels from either (on some e.g. rebdot1 BirdNET hardly ever agrees)
-python3 build.py -d "$XENO_DIR" --no-test \
+python3 build.py -d "$XENO_DIR" --no-test --auto-tags include \
     --tag-from both --tag-from-labels sonthr1 \
     "$XENO_OUT" &> logs/xeno-build.txt
 

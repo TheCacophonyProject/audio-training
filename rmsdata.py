@@ -117,7 +117,7 @@ def add_rms_data_to_tracks(y, sr, tracks):
         bird_rms = librosa.feature.rms(S=S, frame_length=n_fft, hop_length=hop_length)
         # noise or human
         # where the rms frames start, the track may be shortened later (e.g.
-        # xeno_auto_tags.py --shrink-tracks)
+        # auto_tagger.py --shrink-tracks)
         t["rms_start"] = track.start
         t["upper_rms"] = upper_rms[0].tolist()
         t["noise_rms"] = noise_rms[0].tolist()

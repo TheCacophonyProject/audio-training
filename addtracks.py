@@ -245,6 +245,10 @@ def split_name(name):
     return name, name
 
 
+# eBird taxonomy, BirdNET names to eBird codes
+TAXONOMY = Path(__file__).resolve().parent / "eBird_taxonomy_v2024.csv"
+
+
 class BirdNet:
     def __init__(self, args):
         import birdnet
@@ -259,6 +263,13 @@ class BirdNet:
         if not args.no_geo:
             self.geo_model = birdnet.load("geo", args.birdnet_version, args.backend)
         self.species_lists = {}
+        self.geo_lists = {}
+        self.geo_code_lists = {}
+        self.taxonomy = None
+        if not args.no_geo:
+            import birdnetcompare
+
+            self.taxonomy = birdnetcompare.load_taxonomy(TAXONOMY)
         self.session = None
         self.length = args.birdnet_length or self.window_length()
         overlap = args.overlap if args.birdnet_overlap is None else args.birdnet_overlap
@@ -323,16 +334,75 @@ class BirdNet:
         logging.warning("Using 3s BirdNET windows, set --birdnet-length to change")
         return 3.0
 
+    def geo_species(self, key):
+        """Every species the geo model expects at the location and week,
+        >= --geo-min-conf, as BirdNET names "Scientific_Common", sorted"""
+        if key not in self.geo_lists:
+            lat, lng, week = key
+            geo = self.geo_model.predict(
+                lat, lng, week=week, min_confidence=self.args.geo_min_conf
+            )
+            self.geo_lists[key] = sorted(geo.to_set())
+        return self.geo_lists[key]
+
+    def geo_codes(self, key):
+        """The eBird codes of the birds the geo model expects at the location
+        and week (it has frogs, insects... too, those aren't birds), sorted.
+        A few BirdNET names newer or older than the taxonomy have no code, they
+        are left out"""
+        if key not in self.geo_code_lists:
+            import birdnetcompare
+
+            by_code = self.taxonomy[0]
+            codes = set()
+            missing = 0
+            for name in self.geo_species(key):
+                scientific, common = split_name(name)
+                taxon = birdnetcompare.detection_taxon(
+                    {"scientific_name": scientific, "common_name": common},
+                    self.taxonomy,
+                )
+                if taxon is None:
+                    continue
+                if taxon["code"] in by_code:
+                    codes.add(taxon["code"])
+                else:
+                    missing += 1
+            if missing:
+                logging.info(
+                    "%s geo birds at %s have no eBird code, left out", missing, key
+                )
+            self.geo_code_lists[key] = sorted(codes)
+        return self.geo_code_lists[key]
+
+    def set_geo(self, meta, key):
+        """Saves the eBird codes of the birds expected at the recording's
+        location and week, so they can be used later e.g. for the cacophony
+        model's labels. Done whether or not BirdNET still has to run, returns
+        whether it changed"""
+        geo = None
+        if key is not None and self.geo_model is not None:
+            geo = {
+                "lat": key[0],
+                "lng": key[1],
+                "week": key[2],
+                "min_conf": self.args.geo_min_conf,
+                "species": self.geo_codes(key),
+            }
+        if meta.get("birdnet_geo") == geo:
+            return False
+        meta["birdnet_geo"] = geo
+        return True
+
     def species_list(self, key):
         if key is None or self.geo_model is None:
             return None
         if key not in self.species_lists:
             lat, lng, week = key
-            geo = self.geo_model.predict(
-                lat, lng, week=week, min_confidence=self.args.geo_min_conf
-            )
             # geo model knows some species the acoustic model doesn't
-            self.species_lists[key] = geo.to_set() & set(self.model.species_list)
+            self.species_lists[key] = set(self.geo_species(key)) & set(
+                self.model.species_list
+            )
             logging.info(
                 "lat %s lng %s week %s: %s species",
                 lat,
@@ -353,10 +423,11 @@ class BirdNet:
         )
 
     def add(self, meta, y, sr, duration):
+        key = None if self.args.no_geo else location_key(meta)
+        changed = False if self.args.no_geo else self.set_geo(meta, key)
         tracks = [t for t in meta.get("Tracks", []) if not self.done(t)]
         if not tracks:
-            return False
-        key = None if self.args.no_geo else location_key(meta)
+            return changed
         species = self.species_list(key)
 
         arrays = []
@@ -378,9 +449,6 @@ class BirdNet:
             # longest seconds between window starts, windows are spread evenly
             # so a track's may be closer
             track["birdnet_stride"] = round(self.stride, 3)
-        meta["birdnet_geo"] = (
-            None if key is None else {"lat": key[0], "lng": key[1], "week": key[2]}
-        )
         segments = {}
         for row in rows:
             track, w_start = owners[int(row["input"])]
