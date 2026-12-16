@@ -231,6 +231,10 @@ def location_key(meta):
     loc = meta.get("location")
     if not loc or loc.get("lat") is None or loc.get("lng") is None:
         return None
+    # recordings without a location have it as 0, 0 (the Atlantic, where the
+    # geo model expects almost none of our birds)
+    if loc["lat"] == 0 and loc["lng"] == 0:
+        return None
     week = None
     rec_time = meta.get("recordingDateTime")
     if rec_time:

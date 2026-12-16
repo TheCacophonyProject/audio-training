@@ -267,6 +267,10 @@ def geo_allowed(meta, a):
     geo = meta.get("birdnet_geo") or {}
     if a.no_geo or geo.get("species") is None:
         return None
+    # 0, 0 is a recording without a location, saved by addtracks before it
+    # knew that
+    if geo.get("lat") == 0 and geo.get("lng") == 0:
+        return None
     return {bc.training_code(c) for c in geo["species"]}
 
 
