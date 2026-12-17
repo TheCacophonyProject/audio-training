@@ -419,13 +419,15 @@ class BirdNet:
 
     def done(self, track):
         """BirdNET is done on the track with this model, and with
-        --redo-birdnet also with this window spacing (tracks from before the
-        spacing was saved count as different)"""
+        --redo-birdnet also with this window spacing and geo setting (tracks
+        from before they were saved count as different spacing and with geo)"""
         if track.get("birdnet_model") != self.model_id:
             return False
-        return not self.args.redo_birdnet or track.get("birdnet_stride") == round(
-            self.stride, 3
-        )
+        if not self.args.redo_birdnet:
+            return True
+        return track.get("birdnet_stride") == round(self.stride, 3) and bool(
+            track.get("birdnet_no_geo")
+        ) == bool(self.args.no_geo)
 
     def add(self, meta, y, sr, duration):
         key = None if self.args.no_geo else location_key(meta)
@@ -454,6 +456,9 @@ class BirdNet:
             # longest seconds between window starts, windows are spread evenly
             # so a track's may be closer
             track["birdnet_stride"] = round(self.stride, 3)
+            # every species kept, else ones the geo list doesn't expect are
+            # dropped from windows where it finds one it does
+            track["birdnet_no_geo"] = bool(self.args.no_geo)
         segments = {}
         for row in rows:
             track, w_start = owners[int(row["input"])]
@@ -885,7 +890,8 @@ def main():
         "--redo-birdnet",
         action="store_true",
         help="Redo BirdNET on tracks done with a different window spacing "
-        "(--birdnet-overlap), replacing their earlier BirdNET results",
+        "(--birdnet-overlap) or geo setting (--no-geo), replacing their "
+        "earlier BirdNET results",
     )
     parser.add_argument("--no-birdnet", action="store_true")
     parser.add_argument("--no-perch", action="store_true")

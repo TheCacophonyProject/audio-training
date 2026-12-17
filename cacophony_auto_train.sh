@@ -2,7 +2,8 @@
 # One off: redo the auto tags (no geo filter, BirdNET's related species agree
 # through auto_tagger's BIRDNET_ALIASES e.g. Eurasian Bittern for ausbit1) and
 # build of cacophony_auto_tag.sh, then train as spectv14Cap5000Xenov4 was with
-# the auto tagged build as another extra dir. addtracks' results are kept.
+# the auto tagged build as another extra dir. BirdNET is redone with no geo
+# list, the model's results are kept.
 # Run on cp with nothing else training.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -12,15 +13,21 @@ cd "$(dirname "$0")"
 # python3 /home/cp/cacophony/cptv-download/fix-locations.py /data/audio-data/audio-rec \
 #     &> logs/fix-locations.txt
 
-# saves the geo lists again. BirdNET and the model are already done on every
-# track, without --overwrite / --redo-birdnet they are skipped. Not needed
-# while auto_tagger runs with --no-geo
-# python3 addtracks.py /data/audio-data/audio-rec \
-#     --model train/checkpoints/spectv14Cap5000Xenov4/spectv14Cap5000Xenov4.keras \
-#     --weights val_loss.weights.h5 \
-#     --birdnet-overlap 2 \
-#     --no-perch \
-#     &> logs/cacophony-addtracks-geo.txt
+# the earlier run's window tracks out first, so BirdNET isn't redone on them
+python3 scripts/auto_tagger.py /data/audio-data/audio-rec --agreed-windows --restore-only \
+    &> logs/cacophony-auto-restore.txt
+
+# BirdNET again with no geo list: with one, species it doesn't expect were
+# dropped from windows where it found one it does, e.g. Norfolk's song thrush
+# and gerygone. --redo-birdnet redoes tracks done with the geo list (or other
+# window spacing), the model's results are kept (no --overwrite)
+python3 addtracks.py /data/audio-data/audio-rec \
+    --model train/checkpoints/spectv14Cap5000Xenov4/spectv14Cap5000Xenov4.keras \
+    --weights val_loss.weights.h5 \
+    --birdnet-overlap 2 --redo-birdnet \
+    --no-geo \
+    --no-perch \
+    &> logs/cacophony-addtracks-no-geo.txt
 
 # --no-geo: the geo model doesn't know Norfolk's own birds (whistler,
 # gerygone, robin...) or ones brought there (song thrush, rosella), and main

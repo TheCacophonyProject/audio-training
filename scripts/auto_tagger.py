@@ -280,7 +280,7 @@ def make_window(track, start, end, tags):
             if d["start"] == start and d["end"] == end
         ],
     }
-    for k in ("birdnet_model", "birdnet_stride"):
+    for k in ("birdnet_model", "birdnet_stride", "birdnet_no_geo"):
         if k in track:
             window[k] = track[k]
     window.update(window_rms(track, start, end))
