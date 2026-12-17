@@ -44,6 +44,9 @@ RELABEL_MAP = {
     "norfolk morepork": "morepo2",
     "norfolk golden whistler": "y01193",
     "gobwhi1": "y01193",
+    # Norfolk's fantail is a Gray Fantail, people tag it "fantail" which is
+    # nezfan1, and BirdNET and the geo model call it gryfan1
+    "gryfan1": "nezfan1",
     # subspecies of trained species
     "tomtit2": "tomtit1",
     "tomtit3": "tomtit1",
