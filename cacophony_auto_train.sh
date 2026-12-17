@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# One off: fix the locations cptv-download-direct.py saved with lng the same as
+# lat, redo the geo lists, auto tags and build of cacophony_auto_tag.sh, then
+# train as spectv14Cap5000Xenov4 was with the auto tagged build as another
+# extra dir. Run on cp with nothing else training.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# locations from the database for metadata with lat == lng, their geo lists
+# (birdnet_geo) are removed
+# python3 /home/cp/cacophony/cptv-download/fix-locations.py /data/audio-data/audio-rec \
+#     &> logs/fix-locations.txt
+
+# saves the geo lists again. BirdNET and the model are already done on every
+# track, without --overwrite / --redo-birdnet they are skipped. Not needed
+# while auto_tagger runs with --no-geo
+# python3 addtracks.py /data/audio-data/audio-rec \
+#     --model train/checkpoints/spectv14Cap5000Xenov4/spectv14Cap5000Xenov4.keras \
+#     --weights val_loss.weights.h5 \
+#     --birdnet-overlap 2 \
+#     --no-perch \
+#     &> logs/cacophony-addtracks-geo.txt
+
+# --no-geo: the geo model doesn't know Norfolk's own birds (whistler,
+# gerygone, robin...) or ones brought there (song thrush, rosella), and main
+# tags need our model to agree anyway
+python3 scripts/auto_tagger.py /data/audio-data/audio-rec --agreed-windows --no-geo \
+    --thresholds train/checkpoints/spectv14Cap5000Xenov4/confusion-val_loss-thresholds-matches.npz \
+    &> logs/cacophony-auto-tags.txt
+
+python3 build.py -d /data/audio-data/audio-rec --auto-tags only \
+    --held-out-split /data2/audio-training/audio-training/training-data/training-split.json \
+    /data2/audio-training/audio-training/cacophony-auto \
+    &> logs/cacophony-auto-build.txt
+
+# --extra-dirs replaces train.sh's so the animal dirs are repeated, --run-name
+# as a name after --extra-dirs would be taken as one of its dirs
+./train.sh \
+    --epochs 25 --patience 8 \
+    --label-cap 5000 \
+    --noise-dirs \
+        /data2/audio-training/audio-training/training-data/noise \
+        /data2/audio-training/audio-training/training-data/auto-noise \
+        /data/audio-data/other-datasets/noise-dataset/ambient-noise/ \
+        /data/audio-data/other-datasets/noise-dataset/esc-50-noise/ \
+    --extra-dirs \
+        /data/audio-data/other-datasets/animal-dataset/animal-sounds/ \
+        /data/audio-data/other-datasets/animal-dataset/esc-50-animal/ \
+        /data2/audio-training/audio-training/xenocanto/training-data \
+        /data2/audio-training/audio-training/cacophony-auto/training-data \
+    --run-name spectv14Cap5000Xenov4Autov2 &> logs/spectv14Cap5000Xenov4Autov2.txt
+
+python3 predicttracks.py /home/cp/cacophony/cptv-download/summit-road/ \
+    --model train/checkpoints/spectv14Cap5000Xenov4Autov2/spectv14Cap5000Xenov4Autov2.keras \
+    --name spectv14Cap5000Xenov4Autov2
