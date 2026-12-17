@@ -15,13 +15,15 @@ them, e.g. windows 0-3 eurbla, 2-5 eurbla make one 0-5 segment but 0-3 eurbla,
 2-5 comcha make two (0-3 and 2-5, overlapping as the windows do). BirdNET's
 detections are then added to each segment they overlap.
 
-Thresholds are the model's per label thresholds, from its metadata.txt
-(original_thresholds) or a confusion .npz (labels, thresholds) e.g.
+--model is the model's directory, its name is the key the predictions are
+saved under on the tracks (predicttracks.py) and its per label thresholds are
+its confusion-val_loss-thresholds-matches.npz (labels, thresholds), or the
+original_thresholds in its metadata.txt if there is no .npz. The CSV goes to
+<dir>/../<model name>-birdnet-tracks.csv unless --out is given e.g.
 
-python3 scripts/cap_birdnet_csv.py --dir summit-road/metadata --model spectv14Cap \\
-    --thresholds ~/cacophony/classifier-data/audio-training/spect/v14/spectv14Cap/confusion-val_loss-thresholds-matches.npz \\
-    --out summit-road/cap-birdnet-tracks.csv \\
-    --segments-out summit-road/cap-birdnet-segments.csv
+python3 scripts/cap_birdnet_csv.py --dir summit-road/metadata \\
+    --model ~/cacophony/classifier-data/audio-training/spect/v14/spectv14Cap \\
+    --segments-out summit-road/spectv14Cap-birdnet-segments.csv
 """
 
 import argparse
@@ -37,6 +39,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from summit_night_calls import NOT_BIRDS, NZ  # noqa: E402
 import birdnetcompare as bc  # noqa: E402
+
+THRESHOLDS = "confusion-val_loss-thresholds-matches.npz"
 
 
 def load_thresholds(path, default):
@@ -122,7 +126,7 @@ class Scorer:
 
     def row(self, scores, birdnet):
         """The model and BirdNET columns of a track or segment"""
-        a, m = self.a, self.a.model
+        a, m = self.a, self.a.name
         tagged, bird, birds = self.tags(scores)
         bn = sorted(birdnet.items(), key=lambda x: -x[1][0])
         top_l, top_v = birds[0] if birds else ("", None)
@@ -180,11 +184,11 @@ def write_csv(path, rows):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--dir", default="summit-road/metadata")
-    p.add_argument("--model", default="spectv14Cap", help="Prediction key on the tracks")
     p.add_argument(
-        "--thresholds",
+        "--model",
         required=True,
-        help="Model metadata.txt (original_thresholds) or confusion .npz",
+        help="Model directory, its name is the prediction key on the tracks and"
+        " its thresholds are read from it",
     )
     p.add_argument("--default-threshold", type=float, default=0.5)
     p.add_argument("--bird-x", type=float, default=0.3)
@@ -194,7 +198,7 @@ def main():
         "--taxonomy",
         default=str(Path(__file__).parent.parent / "eBird_taxonomy_v2024.csv"),
     )
-    p.add_argument("--out", default="summit-road/cap-birdnet-tracks.csv")
+    p.add_argument("--out", help="Default <dir>/../<model name>-birdnet-tracks.csv")
     p.add_argument(
         "--segments-out", help="Also write tracks split where the model's tags change"
     )
@@ -208,7 +212,24 @@ def main():
     )
     a = p.parse_args()
 
-    scorer = Scorer(a, load_thresholds(a.thresholds, a.default_threshold))
+    model_dir = Path(a.model).expanduser()
+    if model_dir.is_file():
+        model_dir = model_dir.parent
+    if not model_dir.is_dir():
+        sys.exit(f"No model directory {model_dir}")
+    a.name = model_dir.resolve().name
+    thresholds = model_dir / THRESHOLDS
+    if not thresholds.exists():
+        thresholds = model_dir / "metadata.txt"
+    if not thresholds.exists():
+        sys.exit(f"No {THRESHOLDS} or metadata.txt in {model_dir}")
+    if a.out is None:
+        a.out = str(
+            Path(a.dir).expanduser().resolve().parent / f"{a.name}-birdnet-tracks.csv"
+        )
+    print(f"{a.name} predictions with thresholds from {thresholds}")
+
+    scorer = Scorer(a, load_thresholds(thresholds, a.default_threshold))
     taxonomy = bc.load_taxonomy(a.taxonomy)
 
     rows, seg_rows = [], []
@@ -234,7 +255,7 @@ def main():
             return ts.strftime("%Y-%m-%d %H:%M:%S"), ts
 
         for t in rec.get("Tracks") or rec.get("tracks") or []:
-            windows = (t.get(a.model) or {}).get("windows")
+            windows = (t.get(a.name) or {}).get("windows")
             if "start" not in t or "birdnet" not in t or not windows:
                 skipped += 1
                 continue
@@ -277,9 +298,9 @@ def main():
                     | {"_sort": (ts, rec["id"], t["id"], i)}
                 )
     if not rows:
-        sys.exit(f"No tracks with birdnet and {a.model} predictions in {a.dir}")
+        sys.exit(f"No tracks with birdnet and {a.name} predictions in {a.dir}")
     write_csv(a.out, rows)
-    print(f"Wrote {len(rows)} tracks to {a.out}, skipped {skipped} without birdnet or {a.model}")
+    print(f"Wrote {len(rows)} tracks to {a.out}, skipped {skipped} without birdnet or {a.name}")
     if a.segments_out:
         write_csv(a.segments_out, seg_rows)
         split = sum(r["segments"] > 1 for r in seg_rows if r["segment"] == 0)
