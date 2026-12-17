@@ -19,7 +19,8 @@ detections are then added to each segment they overlap.
 saved under on the tracks (predicttracks.py) and its per label thresholds are
 its confusion-val_loss-thresholds-matches.npz (labels, thresholds), or the
 original_thresholds in its metadata.txt if there is no .npz. The CSV goes to
-<dir>/../<model name>-birdnet-tracks.csv unless --out is given e.g.
+<model dir>/birdnet-comparisons/<model name>-birdnet-tracks.csv unless --out is
+given e.g.
 
 python3 scripts/cap_birdnet_csv.py --dir summit-road/metadata \\
     --model ~/cacophony/classifier-data/audio-training/spect/v14/spectv14Cap \\
@@ -198,7 +199,10 @@ def main():
         "--taxonomy",
         default=str(Path(__file__).parent.parent / "eBird_taxonomy_v2024.csv"),
     )
-    p.add_argument("--out", help="Default <dir>/../<model name>-birdnet-tracks.csv")
+    p.add_argument(
+        "--out",
+        help="Default <model dir>/birdnet-comparisons/<model name>-birdnet-tracks.csv",
+    )
     p.add_argument(
         "--segments-out", help="Also write tracks split where the model's tags change"
     )
@@ -224,9 +228,7 @@ def main():
     if not thresholds.exists():
         sys.exit(f"No {THRESHOLDS} or metadata.txt in {model_dir}")
     if a.out is None:
-        a.out = str(
-            Path(a.dir).expanduser().resolve().parent / f"{a.name}-birdnet-tracks.csv"
-        )
+        a.out = str(model_dir / "birdnet-comparisons" / f"{a.name}-birdnet-tracks.csv")
     print(f"{a.name} predictions with thresholds from {thresholds}")
 
     scorer = Scorer(a, load_thresholds(thresholds, a.default_threshold))
@@ -299,9 +301,11 @@ def main():
                 )
     if not rows:
         sys.exit(f"No tracks with birdnet and {a.name} predictions in {a.dir}")
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     write_csv(a.out, rows)
     print(f"Wrote {len(rows)} tracks to {a.out}, skipped {skipped} without birdnet or {a.name}")
     if a.segments_out:
+        Path(a.segments_out).parent.mkdir(parents=True, exist_ok=True)
         write_csv(a.segments_out, seg_rows)
         split = sum(r["segments"] > 1 for r in seg_rows if r["segment"] == 0)
         print(
