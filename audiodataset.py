@@ -150,6 +150,10 @@ class Config:
         self.auto_tags = args.get("auto_tags", "include")
         # only filter these labels' tags by tag_from, None filters all
         self.tag_from_labels = args.get("tag_from_labels")
+        # tracks whose "source" is one of these are left out, e.g. tier1's
+        # original tracks once auto_tagger.py --hinted has made window tracks
+        # of them
+        self.skip_track_sources = args.get("skip_track_sources") or []
 
 
 AUDIO_EXTENSIONS = [".m4a", ".wav", ".mp3", ".flac"]
@@ -649,6 +653,9 @@ class Recording:
             # be labelled with birds outside the confirmed tracks
             originals = {str(t.get("id")): t for t in tracks_meta}
             tracks_meta = metadata[CONFIRMED_KEY]
+        skip_sources = getattr(config, "skip_track_sources", None) or []
+        if skip_sources:
+            tracks_meta = [t for t in tracks_meta if t.get("source") not in skip_sources]
 
         for track in tracks_meta:
             # a confirmed track with no rms data (tier1's 3s windows, cacophony
@@ -1075,12 +1082,18 @@ class Recording:
                             # has them, others may or may not so they are soft
                             whole = overlap >= 0.9 * min(other_length, segment_length)
                             if not whole:
-                                if overlap >= min_overlap:
+                                if other_track.hinted:
+                                    # placed in its own window, which this
+                                    # sample only holds part of, so its birds
+                                    # may or may not be here
+                                    soft |= other_track.human_tags
+                                elif overlap >= min_overlap:
                                     labels = labels | other_track.human_tags
                                     text_labels = (
                                         text_labels | other_track.human_text_tags
                                     )
                                 soft |= other_track.secondary_tags
+                                soft |= other_track.soft_tags
                                 continue
 
                         # enough overlap or we engulf the track
@@ -1146,6 +1159,8 @@ class Recording:
                     # track is already a label
                     secondary_tags = set(track.secondary_tags)
                     for t in other_tracks:
+                        # birds that may or may not be there
+                        soft |= t.soft_tags
                         if t is track:
                             continue
                         for tag in t.secondary_tags:
@@ -1341,6 +1356,9 @@ class Track:
         # --window-tracks), so it is its own sample, never trimmed, and only
         # samples holding (nearly) all of it get its secondary tags
         self.window_track = bool(metadata.get("window_track"))
+        # a window auto_tagger.py --hinted put birds people tagged in, other
+        # windows of the clip may only hold part of the bird
+        self.hinted = bool(metadata.get("hinted"))
         # where this track's file starts in the original recording, seconds,
         # e.g. tier1 clips cut from a longer recording, None if the file is the
         # recording
@@ -1392,6 +1410,10 @@ class Track:
         # ebird ids of other birds somewhere in the clip, e.g. tier1 secondary
         # labels, kept apart as where they are in the clip is unknown
         self.secondary_tags = set()
+        # ebird ids of birds that may or may not be in the track, e.g. a tier1
+        # secondary auto_tagger.py --hinted couldn't place ("confirmed": false), soft
+        # labels of its samples and of samples overlapping it
+        self.soft_tags = set()
         tags = metadata.get("tags", [])
         # has a label from an auto tag
         self.auto_tagged = False
@@ -1534,7 +1556,9 @@ class Track:
         t = Tag(
             text_label, ebird_id, tag.get("confidence"), tag.get("automatic"), original
         )
-        if tag.get("secondary"):
+        if tag.get("confirmed") is False:
+            self.soft_tags.add(t.ebird_id)
+        elif tag.get("secondary"):
             self.secondary_tags.add(t.ebird_id)
         elif t.automatic:
             self.automatic_tags.add(t.ebird_id)

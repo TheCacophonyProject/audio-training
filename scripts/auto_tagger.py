@@ -12,6 +12,19 @@ BirdNET finds in the window (>= --secondary-threshold) as secondary. The
 recording's own tracks are left as they are, as are tracks with a human tag.
 Folders are searched recursively.
 
+--hinted: for each track people tagged (e.g. tier1's 5s clips, with secondary
+birds) the birds they tagged are the hints. Each is put on the window it is most
+likely in: BirdNET's highest scoring window of it (through BIRDNET_ALIASES too),
+or if BirdNET never finds it the model's highest scoring window. Birds sharing a
+window share a track, so a clip gets one track if its secondaries are in the
+primary's window, more if not (ids <track>_hint0 for the primary's, _hint1 ...).
+Placed birds' tags are "confirmed": true, labels of the window. Birds neither
+places go on the primary's track as "confirmed": false (and "secondary"),
+build.py makes them soft labels (weight 0), never labels. A track
+whose primary isn't placed gets none. The track the hints came from gets "source":
+--original-source (tier1), for build.py --skip-track-sources tier1 --auto-tags only.
+Run addtracks.py --birdnet-overlap 2 on them first for BirdNET windows 1s apart.
+
 BirdNET birds the geo model doesn't expect where and when a recording was made
 (the eBird codes addtracks.py saves in birdnet_geo) are ignored, except a
 xeno-canto recording's own bird. Recordings with no saved geo list aren't
@@ -385,6 +398,128 @@ def agreed_windows(
     return out
 
 
+def hint_label(tag, cache):
+    """Our training code of a tag, from its ebird_id or its what"""
+    if tag.get("ebird_id"):
+        return bc.training_code(tag["ebird_id"])
+    what = tag.get("what")
+    if not what:
+        return None
+    if what not in cache:
+        try:
+            cache[what] = bc.training_code(bc.training_ebird_ids(what)[0])
+        except Exception:
+            cache[what] = what
+    return cache[what]
+
+
+def hints(track, cache):
+    """[(label, secondary)] of the birds people tagged on track, primaries
+    first"""
+    out = []
+    for t in track.get("tags") or []:
+        if t.get("automatic") or auto_tag(t):
+            continue
+        label = hint_label(t, cache)
+        if label and label not in NOT_BIRDS and label not in [l for l, _ in out]:
+            out.append((label, bool(t.get("secondary"))))
+    return sorted(out, key=lambda h: h[1])
+
+
+def is_label(code, label, norfolk):
+    """Whether BirdNET's code (a training code) is our label, directly or
+    through BIRDNET_ALIASES"""
+    if code in NORFOLK_ONLY:
+        # on Norfolk only ever the alias, elsewhere never
+        return BIRDNET_ALIASES[code] == label if norfolk else code == label
+    return code == label or BIRDNET_ALIASES.get(code) == label
+
+
+def track_birdnet(track, meta):
+    """The track's BirdNET detections, else the recording's ones inside the
+    track (tier1 clips have them on the recording)"""
+    if track.get("birdnet"):
+        return track["birdnet"]
+    return [
+        d
+        for d in meta.get("birdnet") or []
+        if d["start"] >= track["start"] - 0.01 and d["end"] <= track["end"] + 0.01
+    ]
+
+
+def hinted_windows(track, meta, a, taxonomy, cache, counts, norfolk=False):
+    """[(start, end, tags)] for a track people tagged: each bird they tagged
+    put on the window it is most likely in, BirdNET's highest scoring window of
+    it (>= --hint-birdnet), else the model's highest (>= --hint-model). Birds
+    with the same window share it, the primaries' window first. Birds neither
+    places are secondary tags of the primaries' window. [] if no primary is
+    placed"""
+    detections = []
+    for d in track_birdnet(track, meta):
+        code = detection_code(d, taxonomy, "", None)
+        if code is not None and d["confidence"] >= a.hint_birdnet:
+            detections.append((code, d))
+    model_wins = [
+        w for r in track.get("cacophony-model") or [] for w in r["windows"]
+    ]
+    windows = {}
+    unplaced = []
+    for label, secondary in hints(track, cache):
+        kind = "secondary" if secondary else "primary"
+        found = [
+            (d["confidence"], d["start"], d["end"], code)
+            for code, d in detections
+            if is_label(code, label, norfolk)
+        ]
+        source = "birdnet"
+        if not found:
+            model_label = MODEL_LABEL.get(label, label)
+            found = [
+                (
+                    w["scores"][model_label],
+                    max(track["start"], w["start"]),
+                    min(track["end"], w["end"]),
+                    None,
+                )
+                for w in model_wins
+                if w["scores"].get(model_label, -1) >= a.hint_model
+            ]
+            source = "cacophony"
+        if not found:
+            counts[("hint not placed", f"{label} {kind}")] += 1
+            unplaced.append((label, kind))
+            continue
+        # highest score, the earliest of equals
+        score, start, end, code = max(found, key=lambda f: (f[0], -f[1]))
+        counts[("hint placed", f"{kind} {source}")] += 1
+        tag = make_tag(label, source == "birdnet", source == "cacophony", False, None)
+        tag["hint"] = kind
+        # placed in this window by BirdNET or the model, a label
+        tag["confirmed"] = True
+        tag["score"] = round(score, 4)
+        if code is not None and code != label:
+            tag["birdnet_alias"] = code
+        windows.setdefault((round(start, 3), round(end, 3)), []).append(tag)
+    first = next(
+        (w for w, tags in windows.items() if any(t["hint"] == "primary" for t in tags)),
+        None,
+    )
+    if first is None:
+        counts[("hint tracks", "primary not placed")] += 1
+        return []
+    for label, kind in unplaced:
+        # somewhere in the clip, as a person said, but nothing says it is in
+        # this window: a soft label of its samples (weight 0), never a label
+        tag = make_tag(label, False, False, True, None)
+        tag["from"] = "hint"
+        tag["hint"] = kind
+        tag["confirmed"] = False
+        windows[first].append(tag)
+    order = [first] + [w for w in windows if w != first]
+    counts[("hint tracks", f"{len(order)} made")] += 1
+    return [(s, e, windows[(s, e)]) for s, e in order]
+
+
 def tag_recording(txt, label, a, thresholds, taxonomy, counts):
     with open(txt) as f:
         meta = json.load(f)
@@ -407,7 +542,25 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
     next_id = max(ids) + 1 if ids and all(isinstance(i, int) for i in ids) else None
     window_list = []
     allowed = geo_allowed(meta, a)
-    if a.agreed_windows:
+    if a.hinted:
+        # ids from the track they came from, tier1 ids are only unique in a clip
+        next_id = None
+        norfolk = on_norfolk(meta)
+        cache = {}
+        for track in tracks:
+            if not human_tagged(track):
+                continue
+            # build.py --skip-track-sources leaves these out, as the window
+            # tracks made from them replace them
+            track["source"] = a.original_source
+            for start, end, wtags in hinted_windows(
+                track, meta, a, taxonomy, cache, counts, norfolk
+            ):
+                window = make_window(track, start, end, wtags)
+                # build.py uses these in place of the track they came from
+                window["hinted"] = True
+                window_list.append(window)
+    elif a.agreed_windows:
         # our own recordings' track ids are database ids, so the windows get
         # ids that can't clash with them
         next_id = None
@@ -430,7 +583,7 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
                     if t.get("birdnet_alias"):
                         counts[("alias", f"{t['birdnet_alias']} -> {t['what']}")] += 1
                 window_list.append(make_window(track, start, end, wtags))
-    for track in [] if a.agreed_windows else tracks:
+    for track in [] if a.agreed_windows or a.hinted else tracks:
         if human_tagged(track):
             # someone has tagged it, e.g. a cacophony recording, leave it be
             counts[("human tagged", "")] += 1
@@ -533,6 +686,14 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
     for i, window in enumerate(window_list):
         if next_id is not None:
             window["id"] = next_id + i
+        elif window.get("hinted"):
+            # 3_hint0 the primaries' window of track 3, 3_hint1 another
+            n = sum(
+                1
+                for w in window_list[:i]
+                if w.get("hinted") and w["source_track"] == window["source_track"]
+            )
+            window["id"] = f"{window['source_track']}_hint{n}"
         else:
             window["id"] = f"{window['source_track']}_auto{i}"
     meta[key] = tracks + window_list
@@ -607,6 +768,33 @@ def main():
         help="Don't drop BirdNET birds the geo model doesn't expect at the "
         "recording's location and week (addtracks.py saves them in birdnet_geo)",
     )
+    p.add_argument(
+        "--hinted",
+        action="store_true",
+        help="For tracks people tagged (e.g. tier1): put each bird they tagged "
+        "on its most likely window, BirdNET's else the model's, folders are "
+        "searched recursively",
+    )
+    p.add_argument(
+        "--hint-birdnet",
+        type=float,
+        default=0.0,
+        help="With --hinted, the BirdNET confidence a window needs to place a "
+        "bird, else the model places it",
+    )
+    p.add_argument(
+        "--hint-model",
+        type=float,
+        default=0.0,
+        help="With --hinted, the model score a window needs to place a bird "
+        "BirdNET didn't",
+    )
+    p.add_argument(
+        "--original-source",
+        default="tier1",
+        help='With --hinted, the "source" given to the tracks the hints came '
+        "from, for build.py --skip-track-sources",
+    )
     p.add_argument("--dry-run", action="store_true", help="Count, don't write")
     a = p.parse_args()
     if a.secondary_threshold is None:
@@ -616,7 +804,9 @@ def main():
     taxonomy = bc.load_taxonomy(a.taxonomy)
     groups = {}
     for d in map(Path, a.dirs):
-        if d.is_dir() and a.agreed_windows:
+        if d.is_dir() and a.hinted:
+            groups.setdefault("hinted", []).extend(sorted(d.rglob("*.txt")))
+        elif d.is_dir() and a.agreed_windows:
             groups.setdefault("agreed", []).extend(sorted(d.rglob("*.txt")))
         elif d.is_dir():
             groups.setdefault(d.name, []).extend(sorted(d.glob("*.txt")))
@@ -646,6 +836,12 @@ def main():
                 f"  {counts[('human tagged', '')]} human tagged tracks left as they were",
                 flush=True,
             )
+        if a.hinted:
+            for kind in ("hint tracks", "hint placed", "hint not placed"):
+                found = {k[1]: v for k, v in counts.items() if k[0] == kind}
+                print(f"  {kind}: {dict(sorted(found.items()))}", flush=True)
+            print(f"  {counts[('window tracks', '')]} hinted window tracks", flush=True)
+            continue
         if a.agreed_windows:
             tagged, secondary = {}, {}
         print(

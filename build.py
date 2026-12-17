@@ -1826,6 +1826,12 @@ def parse_args():
         "overlap (our own recordings auto tagged)",
     )
     parser.add_argument(
+        "--skip-track-sources",
+        type=lambda v: [s for s in v.split(",") if s],
+        help='Comma separated track "source"s to leave out, e.g. tier1 for the '
+        "tier1 tracks scripts/auto_tagger.py --hinted made window tracks of",
+    )
+    parser.add_argument(
         "--held-out-split",
         help="An earlier build's training-split.json: every recording goes to "
         "train except those it has in validation or test, or sharing their "
