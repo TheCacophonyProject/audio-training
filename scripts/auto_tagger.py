@@ -74,6 +74,20 @@ MODEL_LABEL = {"sheep": "animal", "goat": "animal"}
 # a window track gets a main tag the model found in a window overlapping at
 # least this fraction of it, the model's windows don't line up with BirdNET's
 MIN_MODEL_OVERLAP = 0.5
+# BirdNET calls these birds of ours a related species, in --agreed-windows its
+# detection agrees with the model when the model has our label in that window
+BIRDNET_ALIASES = {
+    "grebit1": "ausbit1",  # Eurasian Bittern, booms like ours
+    "manwhi1": "y01193",  # Mangrove Whistler, a Pachycephala on Norfolk
+    "wilplo": "rebdot1",  # Wilson's Plover, a Charadrius like our dotterels
+    "whtfan1": "nezfan1",  # White-throated Fantail
+    "gryger1": "noiger1",  # Gray Gerygone, only on Norfolk (NORFOLK_ONLY)
+}
+# gryger1 is our grey warbler too, which isn't on Norfolk: there BirdNET's
+# gryger1 is only ever the alias, elsewhere never
+NORFOLK_ONLY = {"gryger1"}
+# Norfolk Island and Phillip Island
+NORFOLK = {"lat": (-29.2, -28.9), "lng": (167.8, 168.1)}
 # marks the tracks this script makes, so a re-run can remove them, and the
 # "source" of every tag and track it makes, see build.py --auto-tags
 GENERATED_BY = "auto_tagger"
@@ -291,10 +305,25 @@ def geo_filter(windows, allowed, counts, keep=()):
     return out
 
 
-def agreed_windows(track, a, thresholds, taxonomy, model_labels, allowed, counts):
+def on_norfolk(meta):
+    loc = meta.get("location")
+    if isinstance(loc, list):
+        loc = loc[0] if loc else None
+    if not isinstance(loc, dict) or loc.get("lat") is None or loc.get("lng") is None:
+        return False
+    return (
+        NORFOLK["lat"][0] <= loc["lat"] <= NORFOLK["lat"][1]
+        and NORFOLK["lng"][0] <= loc["lng"] <= NORFOLK["lng"][1]
+    )
+
+
+def agreed_windows(
+    track, a, thresholds, taxonomy, model_labels, allowed, counts, norfolk=False
+):
     """[(start, end, tags)] of the track's BirdNET windows where BirdNET and the
     model find the same bird, its tags those birds and as secondary the other
-    birds BirdNET finds there"""
+    birds BirdNET finds there. A BirdNET bird in BIRDNET_ALIASES agrees with
+    the model having our label for it instead"""
     windows = birdnet_windows(
         track, taxonomy, "", None, min(a.birdnet_threshold, a.secondary_threshold)
     )
@@ -316,16 +345,41 @@ def agreed_windows(track, a, thresholds, taxonomy, model_labels, allowed, counts
                 for m_start, m_end, scores in model_wins
             )
 
-        agreed = sorted(
-            c
-            for c, v in found.items()
-            if v >= a.birdnet_threshold and c not in NOT_BIRDS and model_has(c)
-        )
+        agreed = set()
+        aliased = {}
+        for c, v in found.items():
+            if v < a.birdnet_threshold or c in NOT_BIRDS:
+                continue
+            if norfolk and c in NORFOLK_ONLY:
+                # our bird for it isn't on Norfolk, so it's the alias's or none
+                if model_has(BIRDNET_ALIASES[c]):
+                    agreed.add(BIRDNET_ALIASES[c])
+                    aliased[BIRDNET_ALIASES[c]] = c
+                continue
+            if model_has(c):
+                agreed.add(c)
+                continue
+            ours = BIRDNET_ALIASES.get(c)
+            if ours is None or (c in NORFOLK_ONLY and not norfolk):
+                continue
+            if model_has(ours):
+                agreed.add(ours)
+                aliased[ours] = c
         if not agreed:
             continue
-        tags = [make_tag(c, True, True, False, model_labels) for c in agreed]
+        tags = []
+        for c in sorted(agreed):
+            tag = make_tag(c, True, True, False, model_labels)
+            if c in aliased and c not in found:
+                tag["birdnet_alias"] = aliased[c]
+            tags.append(tag)
         for c in sorted(found):
-            if c not in agreed and c not in NOT_BIRDS and found[c] >= a.secondary_threshold:
+            if (
+                c not in agreed
+                and c not in aliased.values()
+                and c not in NOT_BIRDS
+                and found[c] >= a.secondary_threshold
+            ):
                 tags.append(make_tag(c, True, model_has(c), True, model_labels))
         out.append((start, end, tags))
     return out
@@ -358,12 +412,13 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
         # ids that can't clash with them
         next_id = None
         made = set()
+        norfolk = on_norfolk(meta)
         for track in tracks:
             if human_tagged(track):
                 counts[("human tagged", "")] += 1
                 continue
             for start, end, wtags in agreed_windows(
-                track, a, thresholds, taxonomy, model_labels, allowed, counts
+                track, a, thresholds, taxonomy, model_labels, allowed, counts, norfolk
             ):
                 if (start, end) in made:
                     # overlapping tracks share BirdNET windows
@@ -372,6 +427,8 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
                 for t in wtags:
                     kind = "window secondary" if t.get("secondary") else "agreed"
                     counts[(kind, t["what"])] += 1
+                    if t.get("birdnet_alias"):
+                        counts[("alias", f"{t['birdnet_alias']} -> {t['what']}")] += 1
                 window_list.append(make_window(track, start, end, wtags))
     for track in [] if a.agreed_windows else tracks:
         if human_tagged(track):
@@ -609,6 +666,8 @@ def main():
                 f" secondaries {window_secondary}",
                 flush=True,
             )
+            aliases = {k[1]: v for k, v in counts.items() if k[0] == "alias"}
+            print(f"  agreed through BirdNET_ALIASES: {aliases}", flush=True)
         elif a.window_tracks:
             window_secondary = {
                 k[1]: v for k, v in counts.items() if k[0] == "window secondary"

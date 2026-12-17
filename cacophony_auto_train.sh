@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# One off: fix the locations cptv-download-direct.py saved with lng the same as
-# lat, redo the geo lists, auto tags and build of cacophony_auto_tag.sh, then
-# train as spectv14Cap5000Xenov4 was with the auto tagged build as another
-# extra dir. Run on cp with nothing else training.
+# One off: redo the auto tags (no geo filter, BirdNET's related species agree
+# through auto_tagger's BIRDNET_ALIASES e.g. Eurasian Bittern for ausbit1) and
+# build of cacophony_auto_tag.sh, then train as spectv14Cap5000Xenov4 was with
+# the auto tagged build as another extra dir. addtracks' results are kept.
+# Run on cp with nothing else training.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -48,8 +49,8 @@ python3 build.py -d /data/audio-data/audio-rec --auto-tags only \
         /data/audio-data/other-datasets/animal-dataset/esc-50-animal/ \
         /data2/audio-training/audio-training/xenocanto/training-data \
         /data2/audio-training/audio-training/cacophony-auto/training-data \
-    --run-name spectv14Cap5000Xenov4Autov2 &> logs/spectv14Cap5000Xenov4Autov2.txt
+    --run-name spectv14Cap5000Xenov4Autov3 &> logs/spectv14Cap5000Xenov4Autov3.txt
 
 python3 predicttracks.py /home/cp/cacophony/cptv-download/summit-road/ \
-    --model train/checkpoints/spectv14Cap5000Xenov4Autov2/spectv14Cap5000Xenov4Autov2.keras \
-    --name spectv14Cap5000Xenov4Autov2
+    --model train/checkpoints/spectv14Cap5000Xenov4Autov3/spectv14Cap5000Xenov4Autov3.keras \
+    --name spectv14Cap5000Xenov4Autov3
