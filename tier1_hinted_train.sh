@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One off: tier1 from hints rather than confirmed-tracks, then train.
-#   1 addtracks.py     BirdNET (3s windows 1s apart) and spectv14Cap5000Xenov4Autov2
+#   1 addtracks.py     BirdNET (3s windows 1s apart) and spectv14Cap5000Xenov4Autov3
 #                      predictions on every tier1 track
 #   2 auto_tagger.py   --hinted: each bird people tagged on a clip put on its
 #                      most likely 3s window, BirdNET's else the model's, as new
@@ -10,7 +10,7 @@
 #   3 build.py         tier1 from only those window tracks into tier1-hinted,
 #                      with the tier1 build's split so validation and test hold
 #                      the same recordings
-#   4 train.sh         as spectv14Cap5000Xenov4Autov2 was (cacophony-auto as an
+#   4 train.sh         as spectv14Cap5000Xenov4Autov3 was (cacophony-auto as an
 #                      extra dir) with tier1-hinted as the second dataset
 #   5 predicttracks.py summit-road
 # auto_tagger.py edits the tier1 metadata in place (a re-run replaces what it
@@ -20,10 +20,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 TIER1=/data2/audio-training/tier1
-MODEL=spectv14Cap5000Xenov4Autov2
+MODEL=spectv14Cap5000Xenov4Autov3
 TIER1_SPLIT=/data2/audio-training/audio-training/tier1/training-data/training-split.json
 TIER1_OUT=/data2/audio-training/audio-training/tier1-hinted
-NAME=spectv14Cap5000Xenov4AutoHinted
+NAME=spectv14Cap5000Xenov4Autov3Hinted
 
 for f in "train/checkpoints/$MODEL/$MODEL.keras" "$TIER1_SPLIT"; do
     if [[ ! -f "$f" ]]; then
