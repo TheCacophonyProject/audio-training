@@ -136,6 +136,10 @@ def create_tf_example(sample):
         "audio/softtags": tfrecord_util.bytes_feature(
             "\n".join(sample.soft_tags).encode("utf8")
         ),
+        # birdsconfig.TagFrom of each label, in audio/class/ebird's order
+        "audio/tag_from": tfrecord_util.int64_list_feature(
+            [int(getattr(sample, "tag_from", {}).get(t, 0)) for t in sample.tags]
+        ),
         "audio/raw": tfrecord_util.float_list_feature(np.float32(data.raw.ravel())),
     }
     if data.spectrogram is not None:

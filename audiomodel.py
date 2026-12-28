@@ -2949,6 +2949,18 @@ def confusion_weight_files(weights, model_dir, multi=True):
     return found
 
 
+def tag_from_list(value):
+    """--label-sources' names of birdsconfig.TagFrom"""
+    from birdsconfig import TagFrom
+
+    names = [s.strip().lower() for s in value.split(",") if s.strip()]
+    known = [t.name.lower() for t in TagFrom]
+    bad = [n for n in names if n not in known]
+    if bad:
+        raise argparse.ArgumentTypeError(f"unknown {bad}, use {known}")
+    return names
+
+
 def single_weight_file(weights, model_dir):
     """(weights file, name) for weights, see confusion_weight_files"""
     if weights is None:
@@ -3073,6 +3085,17 @@ def parse_args():
         type=none_or_str,
         default=None,
         help="Secondary dataset directory to use",
+    )
+    parser.add_argument(
+        "--label-sources",
+        type=tag_from_list,
+        default=None,
+        help="Comma separated sources e.g. birdnet,both: only train (and pick "
+        "thresholds) on samples whose every label is a person's or from one of "
+        "these, the tfrecords' audio/tag_from (birdsconfig.TagFrom: both, "
+        "birdnet, cacophony for scripts/auto_tagger.py's tags). Human tagged "
+        "data (the cacophony dataset) is always kept, the test set never "
+        "filtered. Default every source",
     )
     parser.add_argument(
         "--drop-tracks",

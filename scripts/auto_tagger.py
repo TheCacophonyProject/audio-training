@@ -280,7 +280,9 @@ def make_window(track, start, end, tags):
             if d["start"] == start and d["end"] == end
         ],
     }
-    for k in ("birdnet_model", "birdnet_stride", "birdnet_no_geo"):
+    # where the file starts in the original recording (tier1 clips), so the
+    # build puts the window on that timeline with the recording's other clips
+    for k in ("birdnet_model", "birdnet_stride", "birdnet_no_geo", "offset_start", "offset_end"):
         if k in track:
             window[k] = track[k]
     window.update(window_rms(track, start, end))
@@ -447,61 +449,119 @@ def track_birdnet(track, meta):
     ]
 
 
-def hinted_windows(track, meta, a, taxonomy, cache, counts, norfolk=False):
+def hinted_windows(track, meta, a, thresholds, taxonomy, cache, counts, norfolk=False):
     """[(start, end, tags)] for a track people tagged: each bird they tagged
     put on the window it is most likely in, BirdNET's highest scoring window of
-    it (>= --hint-birdnet), else the model's highest (>= --hint-model). Birds
-    with the same window share it, the primaries' window first. Birds neither
-    places are secondary tags of the primaries' window. [] if no primary is
-    placed"""
+    it (>= --hint-birdnet), else the model's highest (>= --hint-model), and on
+    every other window where BirdNET (>= --birdnet-threshold) or the model (>=
+    the label's threshold) finds it too. Each tag's "from" says which found it
+    in that window: both, birdnet or cacophony. Birds sharing a window share
+    it, the primaries' best window first. Birds neither places are soft
+    ("confirmed": false) secondary tags of the primaries' window. [] if no
+    primary is placed"""
     detections = []
     for d in track_birdnet(track, meta):
         code = detection_code(d, taxonomy, "", None)
-        if code is not None and d["confidence"] >= a.hint_birdnet:
+        if code is not None:
             detections.append((code, d))
     model_wins = [
         w for r in track.get("cacophony-model") or [] for w in r["windows"]
     ]
+
+    def key(start, end):
+        return (round(max(track["start"], start), 3), round(min(track["end"], end), 3))
+
+    # every window BirdNET or the model judged, where a bird can be found too
+    grid = {key(d["start"], d["end"]) for _, d in detections}
+    grid |= {key(w["start"], w["end"]) for w in model_wins}
+    grid = sorted(w for w in grid if w[1] > w[0])
+
+    def birdnet_in(label, window):
+        """(confidence, BirdNET's code) of label's best detection in window"""
+        found = [
+            (d["confidence"], code)
+            for code, d in detections
+            if key(d["start"], d["end"]) == window and is_label(code, label, norfolk)
+        ]
+        return max(found, default=(0.0, None))
+
+    def model_in(label, window):
+        """The model's best score of label in a window overlapping most of window"""
+        model_label = MODEL_LABEL.get(label, label)
+        start, end = window
+        return max(
+            (
+                w["scores"].get(model_label, 0.0)
+                for w in model_wins
+                if min(end, w["end"]) - max(start, w["start"])
+                >= MIN_MODEL_OVERLAP * (end - start)
+            ),
+            default=0.0,
+        )
+
+    def found_tag(label, kind, window, placed):
+        bn, code = birdnet_in(label, window)
+        md = model_in(label, window)
+        model_has = md >= thresholds.get(MODEL_LABEL.get(label, label), a.default_threshold)
+        if placed == "best":
+            # BirdNET placed it, however sure, else the model did (BirdNET
+            # never found it), however sure
+            birdnet = code is not None and bn >= a.hint_birdnet
+            model_has = model_has or not birdnet
+        else:
+            # elsewhere only where BirdNET or the model is sure of it
+            birdnet = bn >= a.birdnet_threshold
+            if not birdnet and not model_has:
+                return None
+        tag = make_tag(label, birdnet, model_has, False, None)
+        tag["hint"] = kind
+        tag["placed"] = placed
+        # found in this window by BirdNET or the model, a label
+        tag["confirmed"] = True
+        tag["score"] = round(bn if birdnet else md, 4)
+        if birdnet and code != label:
+            tag["birdnet_alias"] = code
+        return tag
+
     windows = {}
     unplaced = []
     for label, secondary in hints(track, cache):
         kind = "secondary" if secondary else "primary"
         found = [
-            (d["confidence"], d["start"], d["end"], code)
+            (d["confidence"], key(d["start"], d["end"]))
             for code, d in detections
-            if is_label(code, label, norfolk)
+            if is_label(code, label, norfolk) and d["confidence"] >= a.hint_birdnet
         ]
-        source = "birdnet"
         if not found:
             model_label = MODEL_LABEL.get(label, label)
             found = [
-                (
-                    w["scores"][model_label],
-                    max(track["start"], w["start"]),
-                    min(track["end"], w["end"]),
-                    None,
-                )
+                (w["scores"][model_label], key(w["start"], w["end"]))
                 for w in model_wins
                 if w["scores"].get(model_label, -1) >= a.hint_model
             ]
-            source = "cacophony"
         if not found:
             counts[("hint not placed", f"{label} {kind}")] += 1
             unplaced.append((label, kind))
             continue
         # highest score, the earliest of equals
-        score, start, end, code = max(found, key=lambda f: (f[0], -f[1]))
-        counts[("hint placed", f"{kind} {source}")] += 1
-        tag = make_tag(label, source == "birdnet", source == "cacophony", False, None)
-        tag["hint"] = kind
-        # placed in this window by BirdNET or the model, a label
-        tag["confirmed"] = True
-        tag["score"] = round(score, 4)
-        if code is not None and code != label:
-            tag["birdnet_alias"] = code
-        windows.setdefault((round(start, 3), round(end, 3)), []).append(tag)
+        _, best = max(found, key=lambda f: (f[0], -f[1][0]))
+        tag = found_tag(label, kind, best, "best")
+        counts[("hint placed", f"{kind} {tag['from']}")] += 1
+        windows.setdefault(best, []).append(tag)
+        for window in grid:
+            if window == best:
+                continue
+            tag = found_tag(label, kind, window, "also")
+            if tag is None:
+                continue
+            counts[("hint also found", f"{kind} {tag['from']}")] += 1
+            windows.setdefault(window, []).append(tag)
     first = next(
-        (w for w, tags in windows.items() if any(t["hint"] == "primary" for t in tags)),
+        (
+            w
+            for w, tags in windows.items()
+            if any(t["hint"] == "primary" and t["placed"] == "best" for t in tags)
+        ),
         None,
     )
     if first is None:
@@ -515,7 +575,7 @@ def hinted_windows(track, meta, a, taxonomy, cache, counts, norfolk=False):
         tag["hint"] = kind
         tag["confirmed"] = False
         windows[first].append(tag)
-    order = [first] + [w for w in windows if w != first]
+    order = [first] + sorted(w for w in windows if w != first)
     counts[("hint tracks", f"{len(order)} made")] += 1
     return [(s, e, windows[(s, e)]) for s, e in order]
 
@@ -554,7 +614,7 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
             # tracks made from them replace them
             track["source"] = a.original_source
             for start, end, wtags in hinted_windows(
-                track, meta, a, taxonomy, cache, counts, norfolk
+                track, meta, a, thresholds, taxonomy, cache, counts, norfolk
             ):
                 window = make_window(track, start, end, wtags)
                 # build.py uses these in place of the track they came from
@@ -837,7 +897,7 @@ def main():
                 flush=True,
             )
         if a.hinted:
-            for kind in ("hint tracks", "hint placed", "hint not placed"):
+            for kind in ("hint tracks", "hint placed", "hint also found", "hint not placed"):
                 found = {k[1]: v for k, v in counts.items() if k[0] == kind}
                 print(f"  {kind}: {dict(sorted(found.items()))}", flush=True)
             print(f"  {counts[('window tracks', '')]} hinted window tracks", flush=True)

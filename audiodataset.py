@@ -1,4 +1,5 @@
 import logging
+from birdsconfig import TagFrom, TAG_FROM
 import glob
 import json
 from pathlib import Path
@@ -503,6 +504,7 @@ class AudioSample:
         secondary_tags=None,
         soft_tags=None,
         overlaps=None,
+        tag_from=None,
     ):
         global audio_id
         self.id = audio_id
@@ -540,6 +542,8 @@ class AudioSample:
         # sample's time span to soft_tags
         self.secondary_tags = sorted(secondary_tags or [])
         self.soft_tags = sorted(soft_tags or [])
+        # {label: TagFrom} who gave each label, a label missing is HUMAN
+        self.tag_from = dict(tag_from or {})
         # {track id: (start, end, min overlap)} of each other track whose tags
         # the sample has, the part of it in the sample in that track's own file
         # times and the overlap get_samples needed to add its tags
@@ -569,6 +573,7 @@ class AudioSample:
             secondary_tags=self.secondary_tags,
             soft_tags=self.soft_tags,
             overlaps=self.overlaps,
+            tag_from=self.tag_from,
         )
         cloned.rec_id = self.rec_id
         cloned.location = self.location
@@ -1170,6 +1175,17 @@ class Recording:
                                 soft.add(tag)
                     secondary_tags -= labels
                     soft -= labels | secondary_tags
+                    # who gave each label, the most trusted of the tracks
+                    # giving it, labels from elsewhere (e.g. presence
+                    # windows) are human
+                    tag_from = {}
+                    for label in labels:
+                        sources = [
+                            t.tag_from[label]
+                            for t in other_tracks
+                            if label in t.tag_from
+                        ]
+                        tag_from[label] = min(sources, default=TagFrom.HUMAN)
                     # bin_id is always the recording's split key, so a
                     # recording is only ever in one of train, validation, test
                     sample = AudioSample(
@@ -1189,6 +1205,7 @@ class Recording:
                         secondary_tags=secondary_tags,
                         overlaps=overlaps,
                         soft_tags=soft,
+                        tag_from=tag_from,
                     )
                     if used_sample:
                         pool = "main"
@@ -1397,6 +1414,8 @@ class Track:
 
         self.automatic_tags = set()
         self.human_tags = set()
+        # {ebird id: TagFrom} of human_tags, from auto_tagger.py's "from"
+        self.tag_from = {}
         self.human_text_tags = set()
         self.automatic = metadata.get("automatic")
         self.original_tags = set()
@@ -1565,6 +1584,10 @@ class Track:
         else:
             self.original_tags.add(t.original)
             self.human_tags.add(t.ebird_id)
+            source = TAG_FROM.get(tag.get("from"), TagFrom.HUMAN)
+            self.tag_from[t.ebird_id] = min(
+                self.tag_from.get(t.ebird_id, source), source
+            )
             self.human_text_tags.add(text_label)
 
     def overlaps(self, other):

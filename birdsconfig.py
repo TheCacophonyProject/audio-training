@@ -1,3 +1,4 @@
+from enum import IntEnum
 # when training the keys here will be relabeld to the values, can be used to merge multiple species into a single label
 # i.e red and yellow parekeets into parakeet
 RELABEL_MAP = {
@@ -255,3 +256,20 @@ for l in OTHER_LABELS:
 for l in ANIMAL_LABELS:
     if l != "animal":
         RELABEL_MAP[l] = "animal"
+
+
+class TagFrom(IntEnum):
+    """Who put a label on a sample, saved per label in the tfrecords
+    (audio/tag_from, in audio/class/ebird's order) so training can leave some
+    out (audiomodel.py --label-sources). Lower is more trusted, a label given
+    by several tracks keeps the lowest"""
+
+    HUMAN = 0
+    # scripts/auto_tagger.py tags by their "from": both models agreed, or one
+    BOTH = 1
+    BIRDNET = 2
+    CACOPHONY = 3
+
+
+# auto_tagger.py's "from" values, a tag without one is a person's
+TAG_FROM = {"both": TagFrom.BOTH, "birdnet": TagFrom.BIRDNET, "cacophony": TagFrom.CACOPHONY}

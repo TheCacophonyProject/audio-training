@@ -14,6 +14,7 @@ import librosa
 import librosa.display
 from custommel import mel_f
 from pathlib import Path
+from birdsconfig import TagFrom
 from birdsconfig import (
     ANIMAL_LABELS,
     ALL_BIRDS,
@@ -294,6 +295,24 @@ def keep_track(rec_id, track_ids, table):
     return tf.reduce_all(table.lookup(keys) == 0)
 
 
+def filter_label_sources(dataset, sources):
+    """Keeps the serialized records whose every label (audio/tag_from, a
+    birdsconfig.TagFrom per label) is a person's or from one of sources, e.g.
+    ["birdnet", "both"]. Records without audio/tag_from (built before it, or
+    with only human tags) are kept"""
+    keep = [int(TagFrom.HUMAN)] + [int(TagFrom[s.upper()]) for s in sources]
+    keep = tf.constant(sorted(set(keep)), tf.int64)
+
+    def keep_record(raw):
+        tag_from = tf.io.parse_single_example(
+            raw, {"audio/tag_from": tf.io.VarLenFeature(tf.int64)}
+        )["audio/tag_from"].values
+        allowed = tf.reduce_any(tf.equal(tag_from[:, None], keep[None, :]), axis=1)
+        return tf.reduce_all(allowed)
+
+    return dataset.filter(keep_record)
+
+
 def load_dataset(filenames, num_labels, labels, args):
     deterministic = args.get("deterministic", False)
     if not deterministic:
@@ -325,6 +344,10 @@ def load_dataset(filenames, num_labels, labels, args):
 
     one_hot = args.get("one_hot", True)
     dataset = dataset.apply(tf.data.experimental.ignore_errors())
+    label_sources = args.get("label_sources")
+    if label_sources:
+        logging.info("Only samples whose labels are from %s or people", label_sources)
+        dataset = filter_label_sources(dataset, label_sources)
     # dataset = dataset.filter(filter_short)
 
     # set up weighting based on specific and generic birds
@@ -1283,6 +1306,10 @@ def get_a_dataset(dir, labels, args):
         # whatever list a model trained with
         logging.info("Not applying --drop-tracks to the test set")
         load_args = dict(args, drop_tracks=None)
+    if dir.name == "test" and args.get("label_sources"):
+        # nor by where labels came from
+        logging.info("Not applying --label-sources to the test set")
+        load_args = dict(load_args, label_sources=None)
     dataset = load_dataset(filenames, num_labels, labels, load_args)
     if args.get("only_labels"):
         # e.g. to evaluate a few labels on a large split quickly, keep only
