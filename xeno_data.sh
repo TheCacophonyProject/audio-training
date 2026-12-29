@@ -26,7 +26,7 @@ cd "$(dirname "$0")"
 XENO_DIR=/data/audio-data/xenocanto
 XENO_OUT=/data2/audio-training/audio-training/xenocanto
 CHECKPOINTS=train/checkpoints
-BASE=${BASE:-spectv14Cap5000Xenov4Autov3}
+BASE=${BASE:-spectv15All}
 # the thresholds are tuned with the val_pr_auc weights
 WEIGHTS=val_pr_auc.weights.h5
 # shellcheck source=scripts/model_thresholds.sh

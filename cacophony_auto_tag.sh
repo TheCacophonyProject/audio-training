@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Auto tag our own recordings and build them as an extra training dataset:
-#   1. addtracks: BirdNET (3s windows, one at most every 1s), the BirdNET geo
-#      species list (birdnet_geo, eBird codes) and $MODEL's scores on every
-#      track. --overwrite removes earlier cacophony model scores, as
+#   1. auto_tagger --restore-only: the last run's window tracks and tags out,
+#      so addtracks doesn't run on them
+#   2. addtracks: BirdNET (3s windows, one at most every 1s, no geo list, only
+#      redone on tracks done with one or other spacing) and $MODEL's scores on
+#      every track. --overwrite removes earlier cacophony model scores, as
 #      auto_tagger takes each label's max over all of a track's model results
-#   2. auto_tagger --agreed-windows: on tracks nobody has tagged, a new 3s
-#      window track wherever BirdNET and $MODEL agree on a bird (the geo list
-#      drops birds not expected there), original tracks are left alone,
-#      overlapping human tagged tracks' labels are added
-#   3. build only those tags (--auto-tags only). Recordings in the main
+#   3. auto_tagger --agreed-windows --no-geo: on tracks nobody has tagged, a
+#      new 3s window track wherever BirdNET and $MODEL agree on a bird, other
+#      birds BirdNET finds there are soft secondaries. No geo list, it doesn't
+#      know Norfolk's own birds and the model has to agree anyway. Original
+#      tracks are left alone, overlapping human tagged tracks' labels are added
+#   4. build only those tags (--auto-tags only). Recordings in the main
 #      build's validation / test, or sharing a split key (station, site...)
 #      with one there, are left out, the rest go to train
 # $MODEL's thresholds are tuned with its val_pr_auc weights so those are used.
@@ -24,7 +27,7 @@ CACOPHONY_DIR=${CACOPHONY_DIR:-/data/audio-data/audio-rec}
 SPLIT=${SPLIT:-/data2/audio-training/audio-training/training-data/training-split.json}
 OUT=${OUT:-/data2/audio-training/audio-training/cacophony-auto}
 CHECKPOINTS=${CHECKPOINTS:-train/checkpoints}
-MODEL=${MODEL:-spectv14Cap5000Xenov4}
+MODEL=${MODEL:-spectv15All}
 WEIGHTS=${WEIGHTS:-val_pr_auc.weights.h5}
 # shellcheck source=scripts/model_thresholds.sh
 source scripts/model_thresholds.sh
@@ -40,16 +43,21 @@ for f in "$CHECKPOINTS/$MODEL/$MODEL.keras" "$CHECKPOINTS/$MODEL/$WEIGHTS" \
 done
 mkdir -p logs
 
+echo "$(date '+%F %T') removing the last run's auto tags, log logs/cacophony-auto-restore.txt"
+python3 scripts/auto_tagger.py "$CACOPHONY_DIR" --agreed-windows --restore-only \
+    &> logs/cacophony-auto-restore.txt
+
 echo "$(date '+%F %T') addtracks $CACOPHONY_DIR, log logs/cacophony-addtracks.txt"
 python3 addtracks.py "$CACOPHONY_DIR" \
     --model "$CHECKPOINTS/$MODEL/$MODEL.keras" --weights "$WEIGHTS" \
     --overwrite \
     --birdnet-overlap 2 --redo-birdnet \
+    --no-geo \
     --no-perch \
     &> logs/cacophony-addtracks.txt
 
 echo "$(date '+%F %T') auto_tagger, log logs/cacophony-auto-tags.txt"
-python3 scripts/auto_tagger.py "$CACOPHONY_DIR" --agreed-windows \
+python3 scripts/auto_tagger.py "$CACOPHONY_DIR" --agreed-windows --no-geo \
     --thresholds "$THRESHOLDS" \
     &> logs/cacophony-auto-tags.txt
 
