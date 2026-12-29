@@ -37,7 +37,8 @@ fetch() {
 }
 
 [[ -n "${DRY:-}" ]] || mkdir -p "$DEST/$MODEL"
-fetch "$CKPT/*confusion-val_loss-*" "$DEST/$MODEL" || failed+=("confusions")
+# val_pr_auc, or val_loss as they were called before (the same weights)
+fetch "$CKPT/*confusion-val_*" "$DEST/$MODEL" || failed+=("confusions")
 fetch "$CKPT/metadata.txt" "$DEST/$MODEL" || failed+=("metadata.txt")
 fetch "$REMOTE/logs/$MODEL.txt" "$REPO" || failed+=("training log")
 fetch "$CKPT/birdnet-comparisons/$MODEL-birdnet-tracks.csv" "$REPO" \

@@ -2,6 +2,13 @@
 # One off: tier1 from hints rather than confirmed-tracks, then train two
 # models on the same build to see what made spectv14Cap5000Xenov4Autov3Hinted
 # worse than spectv14Cap5000Xenov4Autov3 on tier1.
+#   ./tier1_hinted_train.sh [--add-predictions <model name>]
+#   0 addtracks.py     only with --add-predictions: that model's (from
+#                      train/checkpoints) and BirdNET's predictions on every
+#                      tier1 track, 3s windows 1s apart. The model's replace all
+#                      earlier cacophony predictions, BirdNET is only redone
+#                      where it was run with other settings. Step 1 then uses
+#                      that model's thresholds
 #   1 auto_tagger.py   --hinted: each bird people tagged on a clip put on its
 #                      most likely 3s window, BirdNET's else the model's, and on
 #                      every other window BirdNET (>= 0.5) or the model (>= its
@@ -9,11 +16,14 @@
 #                      "auto_tagger", each tag's "from" both, birdnet or
 #                      cacophony). The clip's own track gets "source": "tier1".
 #                      Birds nothing places are soft ("confirmed": false). It
-#                      replaces the hint tracks of the last run. BirdNET and the
-#                      model's predictions are from the last run's addtracks.py
+#                      replaces the hint tracks of the last run. Without
+#                      --add-predictions BirdNET and the model's predictions are
+#                      the ones already in the metadata, which should be
+#                      spectv14Cap5000Xenov4Autov3's as its thresholds are used
 #   2 build.py         tier1 from only those window tracks into tier1-hinted
 #                      (replacing the last build), with the tier1 build's split
-#                      so validation and test hold the same recordings
+#                      so its recordings stay in the same set, ones it didn't
+#                      have are split randomly
 #   3 train.sh x2      as spectv14Cap5000Xenov4Autov3 was (cacophony-auto as an
 #                      extra dir) with tier1-hinted as the second dataset:
 #                        spectv15All     every label
@@ -35,16 +45,63 @@ OLD_HINTED=spectv14Cap5000Xenov4Autov3Hinted
 TIER1_SPLIT=/data2/audio-training/audio-training/tier1/training-data/training-split.json
 TIER1_OUT=/data2/audio-training/audio-training/tier1-hinted
 CACOPHONY=/data2/audio-training/audio-training/training-data/
-THRESHOLDS=train/checkpoints/$MODEL/confusion-val_loss-thresholds-matches.npz
 
-for f in "train/checkpoints/$MODEL/$MODEL.keras" \
-    "train/checkpoints/$OLD_HINTED/$OLD_HINTED.keras" "$THRESHOLDS" "$TIER1_SPLIT"; do
+usage() {
+    echo "Usage: $0 [--add-predictions <model name in train/checkpoints>]" >&2
+    exit 1
+}
+PREDICT_MODEL=
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --add-predictions)
+            [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || usage
+            PREDICT_MODEL=$2
+            shift 2
+            ;;
+        *) usage ;;
+    esac
+done
+# of the model whose predictions are in the tier1 metadata. Tuned with its
+# val_pr_auc weights
+# shellcheck source=scripts/model_thresholds.sh
+source scripts/model_thresholds.sh
+THRESHOLDS=$(thresholds_file "train/checkpoints/${PREDICT_MODEL:-$MODEL}")
+
+needed=("train/checkpoints/$MODEL/$MODEL.keras"
+    "train/checkpoints/$OLD_HINTED/$OLD_HINTED.keras" "$THRESHOLDS" "$TIER1_SPLIT")
+if [[ -n "$PREDICT_MODEL" ]]; then
+    PREDICT_DIR=train/checkpoints/$PREDICT_MODEL
+    needed+=("$PREDICT_DIR/$PREDICT_MODEL.keras" "$PREDICT_DIR/val_pr_auc.weights.h5"
+        "$PREDICT_DIR/metadata.txt")
+fi
+for f in "${needed[@]}"; do
     if [[ ! -f "$f" ]]; then
         echo "No $f" >&2
         exit 1
     fi
 done
 mkdir -p logs
+
+if [[ -n "$PREDICT_MODEL" ]]; then
+    # the last run's hint tracks out first, so they aren't predicted on too
+    echo "$(date '+%F %T') removing old hint tracks, log logs/tier1-hint-restore.txt"
+    python3 scripts/auto_tagger.py "$TIER1" --hinted --restore-only \
+        &> logs/tier1-hint-restore.txt
+
+    # --overwrite: auto_tagger.py uses every cacophony model's results on a
+    # track, so earlier models' have to go. --no-geo: the geo list would drop
+    # birds it doesn't expect, and the hints already say which birds are there
+    echo "$(date '+%F %T') addtracks $PREDICT_MODEL, log logs/tier1-addtracks.txt"
+    python3 addtracks.py "$TIER1" \
+        --model "$PREDICT_DIR/$PREDICT_MODEL.keras" --weights val_pr_auc.weights.h5 \
+        --overwrite \
+        --birdnet-overlap 2 --redo-birdnet \
+        --no-geo \
+        --no-perch \
+        &> logs/tier1-addtracks.txt
+    # it carries on past recordings it can't do, they keep what they had
+    echo "$(date '+%F %T') addtracks failures: $(grep -ciE ' (failed on|could not load) ' logs/tier1-addtracks.txt || true)"
+fi
 
 echo "$(date '+%F %T') auto_tagger --hinted, log logs/tier1-hinted.txt"
 # --thresholds: the model's tuned threshold per label, for the other windows
@@ -90,7 +147,7 @@ train spectv15Birdnet --label-sources birdnet,both
 
 for name in "$MODEL" "$OLD_HINTED"; do
     echo "$(date '+%F %T') $name on the new tier1-hinted test, log logs/confusion-$name-on-hinted.txt"
-    python3 audiomodel.py --confusion confusion -w val_loss \
+    python3 audiomodel.py --confusion confusion -w val_pr_auc \
         -d "$CACOPHONY" --second-dataset-dir "$TIER1_OUT/training-data/" \
         "train/checkpoints/$name" \
         &> "logs/confusion-$name-on-hinted.txt"

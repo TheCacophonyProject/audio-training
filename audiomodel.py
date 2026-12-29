@@ -584,7 +584,8 @@ class AudioModel:
             self.model.load_weights(
                 os.path.join(self.checkpoint_folder, run_name, weights)
             )
-            confusion_file = self.checkpoint_folder / run_name / "confusion-val_loss"
+            # named by the weights used, it was confusion-val_loss before
+            confusion_file = self.checkpoint_folder / run_name / "confusion-val_pr_auc"
             # with a second dataset also confusions of only the main (cacophony)
             # dataset's test files, as evaluating does
             eval_sets = [("", self.test)]

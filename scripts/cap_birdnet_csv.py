@@ -17,7 +17,8 @@ detections are then added to each segment they overlap.
 
 --model is the model's directory, its name is the key the predictions are
 saved under on the tracks (predicttracks.py) and its per label thresholds are
-its confusion-val_loss-thresholds-matches.npz (labels, thresholds), or the
+its confusion-val_pr_auc-thresholds-matches.npz (labels, thresholds, called
+confusion-val_loss in models trained before it was renamed), or the
 original_thresholds in its metadata.txt if there is no .npz. The CSV goes to
 <model dir>/birdnet-comparisons/<model name>-birdnet-tracks.csv unless --out is
 given e.g.
@@ -41,7 +42,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from summit_night_calls import NOT_BIRDS, NZ  # noqa: E402
 import birdnetcompare as bc  # noqa: E402
 
-THRESHOLDS = "confusion-val_loss-thresholds-matches.npz"
+THRESHOLDS = "confusion-val_pr_auc-thresholds-matches.npz"
+# what it was called before, tuned with the same val_pr_auc weights
+OLD_THRESHOLDS = "confusion-val_loss-thresholds-matches.npz"
 
 
 def load_thresholds(path, default):
@@ -223,6 +226,8 @@ def main():
         sys.exit(f"No model directory {model_dir}")
     a.name = model_dir.resolve().name
     thresholds = model_dir / THRESHOLDS
+    if not thresholds.exists():
+        thresholds = model_dir / OLD_THRESHOLDS
     if not thresholds.exists():
         thresholds = model_dir / "metadata.txt"
     if not thresholds.exists():

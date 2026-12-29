@@ -3,10 +3,12 @@
 # through auto_tagger's BIRDNET_ALIASES e.g. Eurasian Bittern for ausbit1) and
 # build of cacophony_auto_tag.sh, then train as spectv14Cap5000Xenov4 was with
 # the auto tagged build as another extra dir. BirdNET is redone with no geo
-# list, the model's results are kept.
+# list, the model's results only if they're from other weights.
 # Run on cp with nothing else training.
 set -euo pipefail
 cd "$(dirname "$0")"
+# shellcheck source=scripts/model_thresholds.sh
+source scripts/model_thresholds.sh
 
 # locations from the database for metadata with lat == lng, their geo lists
 # (birdnet_geo) are removed
@@ -20,10 +22,11 @@ python3 scripts/auto_tagger.py /data/audio-data/audio-rec --agreed-windows --res
 # BirdNET again with no geo list: with one, species it doesn't expect were
 # dropped from windows where it found one it does, e.g. Norfolk's song thrush
 # and gerygone. --redo-birdnet redoes tracks done with the geo list (or other
-# window spacing), the model's results are kept (no --overwrite)
+# window spacing). The model's results are kept if they're from its val_pr_auc
+# weights, which its thresholds are tuned with, others are redone
 python3 addtracks.py /data/audio-data/audio-rec \
     --model train/checkpoints/spectv14Cap5000Xenov4/spectv14Cap5000Xenov4.keras \
-    --weights val_loss.weights.h5 \
+    --weights val_pr_auc.weights.h5 \
     --birdnet-overlap 2 --redo-birdnet \
     --no-geo \
     --no-perch \
@@ -33,7 +36,7 @@ python3 addtracks.py /data/audio-data/audio-rec \
 # gerygone, robin...) or ones brought there (song thrush, rosella), and main
 # tags need our model to agree anyway
 python3 scripts/auto_tagger.py /data/audio-data/audio-rec --agreed-windows --no-geo \
-    --thresholds train/checkpoints/spectv14Cap5000Xenov4/confusion-val_loss-thresholds-matches.npz \
+    --thresholds "$(thresholds_file train/checkpoints/spectv14Cap5000Xenov4)" \
     &> logs/cacophony-auto-tags.txt
 
 python3 build.py -d /data/audio-data/audio-rec --auto-tags only \

@@ -11,7 +11,7 @@
 #   3. build only those tags (--auto-tags only). Recordings in the main
 #      build's validation / test, or sharing a split key (station, site...)
 #      with one there, are left out, the rest go to train
-# Thresholds are $MODEL's val_loss ones so its val_loss weights are used.
+# $MODEL's thresholds are tuned with its val_pr_auc weights so those are used.
 # Paths can be overridden with environment variables e.g.
 #   MODEL=spectv14Cap5000Xenov2-full ./cacophony_auto_tag.sh
 # Run on cp with nothing else using the GPUs. TensorFlow shares the GPU with
@@ -25,8 +25,10 @@ SPLIT=${SPLIT:-/data2/audio-training/audio-training/training-data/training-split
 OUT=${OUT:-/data2/audio-training/audio-training/cacophony-auto}
 CHECKPOINTS=${CHECKPOINTS:-train/checkpoints}
 MODEL=${MODEL:-spectv14Cap5000Xenov4}
-WEIGHTS=${WEIGHTS:-val_loss.weights.h5}
-THRESHOLDS=${THRESHOLDS:-$CHECKPOINTS/$MODEL/confusion-val_loss-thresholds-matches.npz}
+WEIGHTS=${WEIGHTS:-val_pr_auc.weights.h5}
+# shellcheck source=scripts/model_thresholds.sh
+source scripts/model_thresholds.sh
+THRESHOLDS=${THRESHOLDS:-$(thresholds_file "$CHECKPOINTS/$MODEL")}
 
 # addtracks takes a long time, check everything is there first
 for f in "$CHECKPOINTS/$MODEL/$MODEL.keras" "$CHECKPOINTS/$MODEL/$WEIGHTS" \

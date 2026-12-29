@@ -44,7 +44,9 @@ tagged with any other bird BirdNET and the model both find on them. These
 are a track's main tags. On a track with main tags any other bird BirdNET finds
 is tagged too with "secondary": true, the model alone only adds secondaries
 with --model-secondary (it calls overseas birds our labels, e.g. every
-yellowhammer track eurbla at ~0.78). Each tag says where it came from, "from":
+yellowhammer track eurbla at ~0.78). A secondary only one of them finds is
+"confirmed": false, build.py makes it a soft label (weight 0), one both find is a
+label. Each tag says where it came from, "from":
 birdnet, cacophony or both, and "model_has_label" whether the model has the
 label so could have found it too (left out if the recording has no model
 scores). build.py --tag-from both uses it. Tags this script added before (those with "from")
@@ -54,9 +56,13 @@ A secondary bird is often in only part of a track, so tagging the whole track
 labels audio it isn't in. --window-tracks instead puts each secondary BirdNET
 finds on a new track of exactly the BirdNET window (3s) it was found in, with
 the track's main tags that were found in that window: by BirdNET in it, or by
-the model in a window overlapping at least half of it ("generated_by": "auto_tagger", "source_track"
+the model in a window overlapping at least half of it. If none were, the birds
+both models find in the window are its main tags instead ("generated_by": "auto_tagger", "source_track"
 the track it came from, its BirdNET results and its rms data for the window).
 The window is the audio BirdNET judged, so a sample of it has the bird.
+A related species BirdNET gives for one of our birds (BIRDNET_ALIASES) counts as
+our bird if it's the folder's, or if the model finds ours in the same window and
+the recording is from Australasia.
 --shrink-tracks shortens a track with main tags to the windows (BirdNET's or the
 model's) its main tags were found in, keeping its times in original_start and
 original_end, e.g. a 10-16s track whose bird is only found at 10-13s becomes
@@ -332,6 +338,58 @@ def on_norfolk(meta):
     )
 
 
+def in_australasia(meta):
+    """Recorded in Australia, New Zealand or their islands, where the birds
+    BIRDNET_ALIASES are from (e.g. Eurasian Bittern) don't live"""
+    loc = meta.get("location")
+    if isinstance(loc, list):
+        loc = loc[0] if loc else None
+    if not isinstance(loc, dict) or loc.get("lat") is None or loc.get("lng") is None:
+        return False
+    # Chatham Islands are past 180
+    return loc["lat"] < -10 and (loc["lng"] >= 110 or loc["lng"] <= -170)
+
+
+def model_in_window(track, label, start, end, thresholds, default):
+    """Whether the model finds label in a window overlapping most of start - end"""
+    return any(
+        min(end, m_end) - max(start, m_start) >= MIN_MODEL_OVERLAP * (end - start)
+        for m_start, m_end in model_windows(
+            track, {MODEL_LABEL.get(label, label)}, thresholds, default
+        )
+    )
+
+
+def alias_windows(windows, track, label, a, thresholds, australasia, norfolk):
+    """The BirdNET windows with BIRDNET_ALIASES birds as our label for them, and
+    {(window, our label): BirdNET's code}. The recording's own bird (label) is
+    known to be there so needs nothing else, wherever it was recorded. Others
+    need the model to find our bird in the window too, and a recording from
+    australasia, elsewhere BirdNET's bird may be the right one"""
+    out = {}
+    aliased = {}
+    for (start, end), found in windows.items():
+        birds = {}
+        for code, conf in found.items():
+            ours = BIRDNET_ALIASES.get(code)
+            if ours is not None and is_label(code, ours, norfolk):
+                if ours == label or (
+                    australasia
+                    and model_in_window(
+                        track, ours, start, end, thresholds, a.default_threshold
+                    )
+                ):
+                    if ours not in found:
+                        aliased[((start, end), ours)] = code
+                    code = ours
+                elif code in NORFOLK_ONLY:
+                    # our bird for it isn't on Norfolk, so it's neither
+                    continue
+            birds[code] = max(birds.get(code, 0.0), conf)
+        out[(start, end)] = birds
+    return out, aliased
+
+
 def agreed_windows(
     track, a, thresholds, taxonomy, model_labels, allowed, counts, norfolk=False
 ):
@@ -395,7 +453,12 @@ def agreed_windows(
                 and c not in NOT_BIRDS
                 and found[c] >= a.secondary_threshold
             ):
-                tags.append(make_tag(c, True, model_has(c), True, model_labels))
+                tag = make_tag(c, True, model_has(c), True, model_labels)
+                if tag["from"] != "both":
+                    # only BirdNET hears it, the build makes it a soft label
+                    # (weight 0) not a hard one
+                    tag["confirmed"] = False
+                tags.append(tag)
         out.append((start, end, tags))
     return out
 
@@ -656,8 +719,16 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
             label,
             min(a.birdnet_threshold, a.secondary_threshold),
         )
-        # the folder's own bird was recorded there, never filtered
-        windows = geo_filter(windows, allowed, counts, keep={label})
+        windows, aliased = alias_windows(
+            windows, track, label, a, thresholds, in_australasia(meta), on_norfolk(meta)
+        )
+        for (_, ours), code in aliased.items():
+            counts[("alias", f"{code} -> {ours}")] += 1
+        # the folder's own bird was recorded there, never filtered, nor birds
+        # found through an alias, which the model or the folder agrees with
+        windows = geo_filter(
+            windows, allowed, counts, keep={label} | {ours for _, ours in aliased}
+        )
         bn = birdnet_found(windows, a.birdnet_threshold)
         model = model_found(scores, thresholds, a.default_threshold)
         model_target = scores.get(model_label, 0.0) >= thresholds.get(
@@ -690,8 +761,12 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
             # here as their windows aren't BirdNET's
             others = set(model) - set(bn) if a.model_secondary else set()
         for other in sorted(others - main):
-            tags.append(make_tag(other, other in bn, other in model, True, model_labels))
-            counts[("secondary", tags[-1]["from"])] += 1
+            tag = make_tag(other, other in bn, other in model, True, model_labels)
+            if tag["from"] != "both":
+                # only one of them hears it, a soft label (weight 0) in the build
+                tag["confirmed"] = False
+            tags.append(tag)
+            counts[("secondary", tag["from"])] += 1
         track["tags"] = tags
 
         # shrink first so window tracks only get the main tags where the main
@@ -738,9 +813,27 @@ def tag_recording(txt, label, a, thresholds, taxonomy, counts):
                         for m_start, m_end in main_model_windows[t["what"]]
                     )
                 ]
+                has_main = bool(wtags)
                 for bird in birds:
-                    wtags.append(make_tag(bird, True, bird in model, True, model_labels))
-                    counts[("window secondary", wtags[-1]["from"])] += 1
+                    # the model has to find it in this window, not just
+                    # somewhere on the track
+                    model_has = bird not in NOT_BIRDS and model_in_window(
+                        track, bird, start, end, thresholds, a.default_threshold
+                    )
+                    # with none of the track's main tags here, birds both find
+                    # are the window's main tags, as --agreed-windows does. The
+                    # build doesn't use a track without one
+                    secondary = has_main or not model_has
+                    tag = make_tag(bird, True, model_has, secondary, model_labels)
+                    if tag["from"] != "both":
+                        # only BirdNET hears it here, a soft label (weight 0)
+                        # in the build
+                        tag["confirmed"] = False
+                    if ((start, end), bird) in aliased:
+                        tag["birdnet_alias"] = aliased[((start, end), bird)]
+                    wtags.append(tag)
+                    kind = "window secondary" if secondary else "window main"
+                    counts[(kind, tag["from"])] += 1
                 window_list.append(make_window(track, start, end, wtags))
 
     for i, window in enumerate(window_list):
@@ -933,6 +1026,11 @@ def main():
                 f" {window_secondary}",
                 flush=True,
             )
+        if not a.agreed_windows:
+            aliases = {k[1]: v for k, v in counts.items() if k[0] == "alias"}
+            window_main = {k[1]: v for k, v in counts.items() if k[0] == "window main"}
+            print(f"  found through BIRDNET_ALIASES (windows): {aliases}", flush=True)
+            print(f"  main tags on window tracks without the track's: {window_main}", flush=True)
         if a.shrink_tracks:
             n = counts[("shrunk", "")]
             print(
