@@ -50,7 +50,7 @@ LOW_SAMPLES_LABELS = ["bittern"]
 VAL_PERCENT = 0.15
 TEST_PERCENT = 0.05
 # recordings left out of the dataset, matched on the metadata "id" (tier1 clips
-# get their recording id there from scripts/tier1_add_meta.py)
+# get their recording id there from scripts/tier1meta.py)
 IGNORE_REC_IDS = {
     # tier1 Train_001, clipped in two batches whose clip numbers clash. The
     # batches overlap in time (281-336s) with conflicting labels
@@ -1333,6 +1333,7 @@ def main():
     dataset = AudioDataset("all", config)
     dataset.load_meta(args.dir)
     remove_ignored_recs(dataset)
+    track_birdnet(dataset)
     if args.plot_signal:
         logging.info("Plotting signals")
         from otherdata import plot_signal
@@ -1428,8 +1429,6 @@ def main():
     dataset_counts = {}
     dataset_recs = {}
     # split_noise still needs the birdnet results
-    if args.noise_dataset:
-        use_track_birdnet([dataset] + datasets)
     free_metadata([dataset] + datasets, keep_birdnet=args.noise_dataset)
     # every primary, secondary and soft tag, so training can look up tags that
     # are only ever secondary or soft
@@ -1499,28 +1498,25 @@ def main():
         json.dump({"seed": config.seed, "recs": dataset_recs}, f, indent=4)
 
 
-def use_track_birdnet(datasets):
-    """Gives recordings without their own birdnet results (birdnetanalyse.py)
-    those of their tracks (addtracks.py), for split_noise. Both are in the
-    recording's times. Call before free_metadata, which removes the tracks"""
-    used = set()
-    without = set()
-    for dataset in datasets:
-        for rec in dataset.recs.values():
-            if rec.id in used or "birdnet" in rec.metadata:
-                continue
-            tracks = rec.metadata.get("Tracks") or rec.metadata.get("tracks") or []
-            results = [t["birdnet"] for t in tracks if t.get("birdnet") is not None]
-            if results:
-                rec.metadata["birdnet"] = [d for r in results for d in r]
-                used.add(rec.id)
-            else:
-                without.add(rec.id)
+def track_birdnet(dataset):
+    """Uses the birdnet results of recordings' tracks (addtracks.py), whose
+    windows line up with the tracks, a recording's own (birdnetanalyse.py) only
+    where a track has none"""
+    from birdnetcompare import use_track_birdnet
+
+    counts = Counter()
+    seen = set()
+    for rec in dataset.recs.values():
+        for r in [rec] + [t.rec for t in rec.tracks if t.rec is not None]:
+            if id(r.metadata) not in seen:
+                seen.add(id(r.metadata))
+                counts[use_track_birdnet(r.metadata)] += 1
     logging.info(
-        "Noise check using the tracks' birdnet results for %s recordings, %s have "
-        "no birdnet results so aren't checked",
-        len(used),
-        len(without),
+        "BirdNET results from the tracks for %s recordings, the recording for %s, "
+        "%s have none so aren't checked",
+        counts["tracks"],
+        counts["recording"],
+        counts[None],
     )
 
 
@@ -1849,8 +1845,8 @@ def parse_args():
         default=0.5,
         help="Noise only samples overlapping a birdnet bird "
         "detection with at least this confidence are dropped. Uses the "
-        "recording's birdnet results (birdnetanalyse.py), else its tracks' "
-        "(addtracks.py)",
+        "tracks' birdnet results (addtracks.py), else the recording's "
+        "(birdnetanalyse.py)",
     )
     parser.add_argument(
         "--tag-from",

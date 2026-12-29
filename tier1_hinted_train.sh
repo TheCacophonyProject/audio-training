@@ -20,7 +20,7 @@
 #                      --add-predictions BirdNET and the model's predictions are
 #                      the ones already in the metadata, which should be
 #                      spectv14Cap5000Xenov4Autov3's as its thresholds are used
-#   2 build.py         tier1 from only those window tracks into tier1-hinted
+#   2 build.py         tier1 fotherrom only those window tracks into tier1-hinted
 #                      (replacing the last build), with the tier1 build's split
 #                      so its recordings stay in the same set, ones it didn't
 #                      have are split randomly

@@ -107,11 +107,13 @@ python3 scripts/auto_tagger.py "$XENO_DIR"/*/ \
     --both-tags --window-tracks --shrink-tracks --no-geo \
     &> logs/xeno-auto-tags.txt
 
+# --no-filter: BirdNET or the model already placed every tag, the bird filter
+# would drop the model's where BirdNET hears no bird.
 # no test set so the test set stays our own. sonthr1 only
 # from tags BirdNET and the model agree on as BirdNET alone over tagged it,
 # other labels from either (on some e.g. rebdot1 BirdNET hardly ever agrees)
 echo "$(date '+%F %T') build into $XENO_OUT, log logs/xeno-build.txt"
-python3 build.py -d "$XENO_DIR" --no-test --auto-tags include \
+python3 build.py -d "$XENO_DIR" --no-test --auto-tags include --no-filter \
     --tag-from both --tag-from-labels sonthr1 \
     "$XENO_OUT" &> logs/xeno-build.txt
 

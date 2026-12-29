@@ -5,7 +5,7 @@
 # probe that never trained on it, and one that knows both:
 #   cacophony probe  trained on the cacophony windows, scores them out of fold
 #                    (doubtful labels) and scores tier1 (where in each clip each
-#                    bird is, what confirmed_build_train.sh reads)
+#                    bird is, what confirmed_build.sh reads)
 #   tier1 probe      trained on tier1 windows in confirmed-tracks only (a tier1
 #                    tag is for the whole clip), scores them out of fold grouped
 #                    by plot and scores the cacophony windows

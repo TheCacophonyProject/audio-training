@@ -28,6 +28,8 @@ All the audio samples are 3s long.
     - BirdNET hears no bird, there is no clear signal, and Perch doubts the tag or has no result.
     - BirdNET hears something unrelated to the tag, and Perch strongly doubts the tag and is confident it's something else.
 
+    BirdNET's windows line up with each track, and one is centred on a track shorter than 3s (`addtracks.py`). Results for the whole recording are only used if a track has none.
+
     Frog and weta tags are checked with signal strength and Perch only, as BirdNET can't confirm them.
 
 5. **Split into train, validation and test.**
@@ -52,7 +54,7 @@ This adds noise from tracks nobody has tagged, including a separate download of 
 4. **Keep one random sample per recording**, so a few noisy recordings don't dominate.
 5. **Follow the main dataset's split**, so noise from a validation or test site never gets into training. Recordings from the Summit Road recorder always go to test.
 
-It is only rebuilt when there is no previous split or no auto noise yet, or when `REBUILD_AUTO_NOISE=1` is set, for example after downloading new sites.
+It is rebuilt each time. Set `SKIP_REBUILD_AUTO_NOISE=1` to keep the last one, for example when no recordings have been added. It is still rebuilt if there is no previous split or no auto noise yet.
 
 ## Auto tags dataset
 
@@ -85,15 +87,15 @@ The result is one new track at 1–4s, with tūī as its main tag and bellbird a
 # score the tracks with a model (main dataset, step 1)
 ./embed_analyse.sh <model .keras>
 
-# main, noise and auto noise datasets, then trains a model
-./confirmed_build_train.sh <model .keras> [train name]
+# main, noise and auto noise datasets
+./confirmed_build.sh <model .keras>
 
-# auto tags dataset, then trains a model with it
-./cacophony_auto_train.sh
+# auto tags dataset
+./cacophony_auto_build.sh
 ```
 
 - Run them in this order. The auto tags dataset uses the main dataset's split, so rebuild it if that split changes.
-- `embed_analyse.sh` and `confirmed_build_train.sh` also process the tier1 data, which this page doesn't cover. See [Tier1Tagging.md](Tier1Tagging.md) for how tier1 tracks are made from hints.
-- `confirmed_build_train.sh` edits the recordings' metadata, so back it up first. `WRITE_DRY_RUN=1` stops after counting what would be written.
-- `confirmed_build_train.sh` also needs Perch results, which `build_datasets.sh` makes.
-- `cacophony_auto_train.sh` has its model and paths written into it, and reuses that model's saved predictions if they were made with its `val_pr_auc` weights. To add a different model's predictions, use `cacophony_auto_tag.sh`, which makes the dataset without training. It limits BirdNET to birds expected at each location, unlike the process above.
+- `embed_analyse.sh` and `confirmed_build.sh` also process the tier1 data, which this page doesn't cover. See [Tier1Tagging.md](Tier1Tagging.md) for how tier1 tracks are made from hints.
+- `confirmed_build.sh` edits the recordings' metadata, so back it up first. `WRITE_DRY_RUN=1` stops after counting what would be written.
+- `confirmed_build.sh` also needs Perch results. See [README.md](README.md) for the commands to run on new recordings.
+- `cacophony_auto_build.sh` has its model and paths written into it, and reuses that model's saved predictions if they were made with its `val_pr_auc` weights. To add a different model's predictions, use `cacophony_auto_tag.sh`. It limits BirdNET to birds expected at each location, unlike the process above.

@@ -427,6 +427,38 @@ def format_detections(detections):
     )
 
 
+# set on metadata whose "birdnet" is its tracks' results, see use_track_birdnet
+TRACK_BIRDNET_KEY = "birdnet_from_tracks"
+
+
+def use_track_birdnet(meta):
+    """Makes meta["birdnet"] the results addtracks.py saved on its tracks, in
+    windows lined up with each track, rather than birdnetanalyse.py's of the
+    whole recording. The recording's are kept if it has them and a track has
+    none. Returns "tracks", "recording" or None, which it has now"""
+    tracks = meta.get("Tracks") or meta.get("tracks") or []
+    results = [t["birdnet"] for t in tracks if t.get("birdnet") is not None]
+    if results and (len(results) == len(tracks) or "birdnet" not in meta):
+        meta["birdnet"] = [d for r in results for d in r]
+        meta[TRACK_BIRDNET_KEY] = True
+        return "tracks"
+    return "recording" if "birdnet" in meta else None
+
+
+def track_windows(start, end):
+    """Back to back BIRDNET_WINDOW second windows from the track's start, one
+    centred on a track that is shorter, as addtracks.py's are"""
+    if end - start <= BIRDNET_WINDOW:
+        first = max(0, (start + end - BIRDNET_WINDOW) / 2)
+        return [(first, first + BIRDNET_WINDOW)]
+    # small epsilon so float error doesn't add a window
+    count = math.ceil((end - start) / BIRDNET_WINDOW - 1e-9)
+    return [
+        (start + i * BIRDNET_WINDOW, start + (i + 1) * BIRDNET_WINDOW)
+        for i in range(count)
+    ]
+
+
 def birdnet_windows(start, end):
     """The birdnet windows a track covers, birdnet scores back to back
     BIRDNET_WINDOW second windows from the recording start so a 0-5s track has
@@ -460,6 +492,15 @@ def window_result(
     primary and secondary tags"""
     tag_taxa, generic_bird, non_bird = tags
     manual = primary + secondary
+    if meta.get(TRACK_BIRDNET_KEY):
+        # its windows overlap each other and may not line up with this one, only
+        # use those covering at least half of it
+        half = (window[1] - window[0]) / 2 - 1e-6
+        detections = [
+            d
+            for d in detections
+            if min(d["end"], window[1]) - max(d["start"], window[0]) >= half
+        ]
     found = overlapping(detections, *window, 0)
     status, best, bird_detections = evaluate(
         found, tag_taxa, generic_bird, non_bird, taxonomy
@@ -640,6 +681,8 @@ def track_results(filename, meta, taxonomy, args, window_rows=None):
             # a given segment is the only window checked
             elif segment is not None:
                 windows = [segment]
+            elif meta.get(TRACK_BIRDNET_KEY):
+                windows = track_windows(start, end)
             else:
                 windows = birdnet_windows(start, end)
             for window_start, window_end in windows:

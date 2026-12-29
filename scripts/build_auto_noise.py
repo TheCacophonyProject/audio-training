@@ -67,6 +67,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import build  # noqa: E402
 from audiodataset import AudioDataset, Config, Recording, load_metadata  # noqa: E402
 from audiowriter import create_tf_records  # noqa: E402
+from birdnetcompare import use_track_birdnet  # noqa: E402
 from birdsconfig import RELABEL_MAP  # noqa: E402
 from utils import prefixed_id, split_key  # noqa: E402
 
@@ -415,6 +416,8 @@ def main():
         tracks = auto_tracks(meta, a.min_confidence, counts)
         if not tracks:
             continue
+        # the tracks' own results (addtracks.py) if they all have them
+        use_track_birdnet(meta)
         if "birdnet" not in meta and not a.allow_no_birdnet:
             counts["automatic noise tracks: no birdnet results, dropped"] += len(tracks)
             continue

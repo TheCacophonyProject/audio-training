@@ -2,6 +2,12 @@
 
 Tier1 clips are tagged by people with the birds in them, but not with when each bird calls. This process uses BirdNET and the cacophony model to work out where in the clip each tagged bird is, and makes a 3s track there for training.
 
+Each clip first needs a metadata `.txt` file with the birds people tagged in it. For new clips, `scripts/tier1meta.py` makes these from each folder's CSV, and works out the site, recorder and original recording from the file name. Clips that already have labelled metadata keep their tracks and tags.
+
+```bash
+python3 scripts/tier1meta.py /data2/audio-training/tier1
+```
+
 1. **Run both models over the clips.** The latest cacophony model and BirdNET are run over each clip in 3s windows with a 1s stride, saving every window's scores to the clip's metadata (`addtracks.py`).
 
 2. **Use people's tags as hints.** Each clip has a primary bird and sometimes secondary birds. Only these birds are looked for; anything else the models hear is ignored.
@@ -42,16 +48,16 @@ The result is two tracks:
 
 ## Running it
 
-`tier1_hinted_train.sh` runs the whole process, then trains and compares models on the result. Step 1 is optional:
+`tier1_data.sh` runs the whole process and builds the dataset:
 
 ```bash
-# reuse the predictions already saved in the metadata (steps 2 to 7)
-./tier1_hinted_train.sh
-
-# add a model's predictions first (steps 1 to 7), needed when the cacophony model has changed
-./tier1_hinted_train.sh --add-predictions <model name>
+./tier1_data.sh
 ```
 
-The model name is its folder in `train/checkpoints`. Its predictions replace any earlier cacophony model's, and its tuned thresholds are used in step 4. Without the option, the script uses the thresholds of the model set as `MODEL` at the top, so that should be the model whose predictions are saved.
+- `BASE=<model name> ./tier1_data.sh` uses another cacophony model. The name is its folder in `train/checkpoints`. Its predictions replace any earlier cacophony model's, and its tuned thresholds are used in step 4.
+- `--skip-metadata` leaves out making metadata for new clips.
+- `--skip-predictions` leaves out step 1 and reuses the predictions already saved. These must be from the `BASE` model, as its thresholds are used. New clips have no predictions, so they aren't used.
 
 Steps 2 to 6 are `scripts/auto_tagger.py --hinted`.
+
+`tier1_hinted_train.sh` was a one off to compare models. It does the same steps, except for making the metadata, then trains two models on the result and compares them.

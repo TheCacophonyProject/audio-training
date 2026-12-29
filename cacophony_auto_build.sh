@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# One off: redo the auto tags (no geo filter, BirdNET's related species agree
-# through auto_tagger's BIRDNET_ALIASES e.g. Eurasian Bittern for ausbit1) and
-# build of cacophony_auto_tag.sh, then train as spectv14Cap5000Xenov4 was with
-# the auto tagged build as another extra dir. BirdNET is redone with no geo
-# list, the model's results only if they're from other weights.
+# Auto tag our own recordings where BirdNET and spectv14Cap5000Xenov4 agree and
+# build them as an extra training dataset, no training. See CacophonyTagging.md.
+# As cacophony_auto_tag.sh but with no geo filter, and BirdNET's related species
+# agree through auto_tagger's BIRDNET_ALIASES e.g. Eurasian Bittern for ausbit1.
+# BirdNET is redone where it was run with a geo list, the model's results only if
+# they're from other weights.
 # Run on cp with nothing else training.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -44,23 +45,5 @@ python3 build.py -d /data/audio-data/audio-rec --auto-tags only \
     /data2/audio-training/audio-training/cacophony-auto \
     &> logs/cacophony-auto-build.txt
 
-# --extra-dirs replaces train.sh's so the animal dirs are repeated, --run-name
-# as a name after --extra-dirs would be taken as one of its dirs
-./train.sh \
-    --epochs 25 --patience 8 \
-    --label-cap 5000 \
-    --noise-dirs \
-        /data2/audio-training/audio-training/training-data/noise \
-        /data2/audio-training/audio-training/training-data/auto-noise \
-        /data/audio-data/other-datasets/noise-dataset/ambient-noise/ \
-        /data/audio-data/other-datasets/noise-dataset/esc-50-noise/ \
-    --extra-dirs \
-        /data/audio-data/other-datasets/animal-dataset/animal-sounds/ \
-        /data/audio-data/other-datasets/animal-dataset/esc-50-animal/ \
-        /data2/audio-training/audio-training/xenocanto/training-data \
-        /data2/audio-training/audio-training/cacophony-auto/training-data \
-    --run-name spectv14Cap5000Xenov4Autov3 &> logs/spectv14Cap5000Xenov4Autov3.txt
-
-python3 predicttracks.py /home/cp/cacophony/cptv-download/summit-road/ \
-    --model train/checkpoints/spectv14Cap5000Xenov4Autov3/spectv14Cap5000Xenov4Autov3.keras \
-    --name spectv14Cap5000Xenov4Autov3
+echo "$(date '+%F %T') Done, train with --extra-dirs" \
+    "/data2/audio-training/audio-training/cacophony-auto/training-data"

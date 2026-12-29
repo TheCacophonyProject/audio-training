@@ -1,3 +1,10 @@
+# DEPRECATED, don't use this. Use instead:
+#   tier1 metadata                   scripts/tier1meta.py
+#   ESC-50, UrbanSound8K and animals other_data.sh
+#   signals, tracks and loudness     addtracks.py, then build.py for the dataset
+# Only kept for build.py --plot-signal, which imports plot_signal, and --csv,
+# which made the ambient noise dataset
+
 import librosa
 import csv
 import logging
@@ -43,7 +50,6 @@ def load_recording(file, resample=48000):
         logging.error("Could not load %s", file, exc_info=True)
         # for some reason the original exception causes docker to hang
         raise Exception(f"Could not load {file}")
-
 
 # csv_files = ["./ff10/ff1010bird_metadata.csv"]
 csv_files = [

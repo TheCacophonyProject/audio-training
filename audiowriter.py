@@ -535,6 +535,9 @@ def write_samples(
             writer = writers[f"all-{shard}"]
         counts[writer_lbl] += 1
         writer.write(tf_example.SerializeToString())
+        # free the audio now, the recording and its tracks refer to each other
+        # so it would otherwise be held until the next gc
+        sample.spectrogram_data = None
     return len(samples)
 
 
