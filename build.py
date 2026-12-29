@@ -1427,6 +1427,8 @@ def main():
     # return
     dataset_counts = {}
     dataset_recs = {}
+    # split_noise still needs the birdnet results
+    free_metadata([dataset] + datasets, keep_birdnet=args.noise_dataset)
     # every primary, secondary and soft tag, so training can look up tags that
     # are only ever secondary or soft
     all_tags = set(datasets[0].labels)
@@ -1493,6 +1495,28 @@ def main():
     split_filename = f"{base_dir}/training-data/training-split.json"
     with open(split_filename, "w") as f:
         json.dump({"seed": config.seed, "recs": dataset_recs}, f, indent=4)
+
+
+def free_metadata(datasets, keep_birdnet=False):
+    """Removes the lists and dicts (tracks, signals, birdnet...) from the
+    metadata of every recording, and of the clips merged into them, once the
+    samples are made and split. Writing the records only uses the Track and
+    AudioSample objects. Keeps the plain values and location, which
+    Recording.clone reads, and birdnet if split_noise still needs it"""
+    keep = {"location"}
+    if keep_birdnet:
+        keep.add("birdnet")
+    for dataset in datasets:
+        for rec in dataset.recs.values():
+            for r in [rec] + [t.rec for t in rec.tracks if t.rec is not None]:
+                r.signals = []
+                r.noises = []
+                for k in [
+                    k
+                    for k, v in r.metadata.items()
+                    if isinstance(v, (list, dict)) and k not in keep
+                ]:
+                    del r.metadata[k]
 
 
 def birdnet_bird(rec, sample, min_conf, taxonomy):

@@ -155,6 +155,9 @@ class Config:
         # original tracks once auto_tagger.py --hinted has made window tracks
         # of them
         self.skip_track_sources = args.get("skip_track_sources") or []
+        # keep the tracks' rms lists in memory once a recording is loaded, only
+        # build.py's bird filter uses them after that (off with --no-filter)
+        self.keep_rms = args.get("filter_birds", True)
 
 
 AUDIO_EXTENSIONS = [".m4a", ".wav", ".mp3", ".flac"]
@@ -197,6 +200,10 @@ class AudioDataset:
                 # recording (e.g. tier1) are merged first and their samples see
                 # overlapping tracks from the other clips
                 r = Recording(meta, audio_f, self.config, load_samples=False)
+                if not self.config.keep_rms:
+                    # as each file loads, so the next reuses the memory. Freed
+                    # once all are loaded little of it goes back to the system
+                    drop_rms(meta)
 
                 self.add_recording(r)
             except:
@@ -2133,6 +2140,14 @@ def filter_starts(starts, track_end, segment_length, min_length, first_min_lengt
 
 
 RMS_LISTS = ["upper_rms", "noise_rms", "bird_rms", "track_rms"]
+
+
+def drop_rms(meta):
+    """Removes the rms lists, most of a recording's metadata, from its tracks"""
+    for key in ("tracks", "Tracks", CONFIRMED_KEY):
+        for track in meta.get(key) or []:
+            for k in RMS_LISTS:
+                track.pop(k, None)
 
 
 def rms_for_track(track_meta):

@@ -28,6 +28,7 @@ from PIL import Image
 from pathlib import Path
 
 import collections
+import gc
 import hashlib
 import io
 import json
@@ -250,8 +251,6 @@ DO_EMBEDDING = False
 
 
 def process_job(queue, labels, config, base_dir, writer_i):
-    import gc
-
     shards = 4
     # Load the model.
     model = None
@@ -655,6 +654,12 @@ def create_tf_records(dataset, output_path, labels, num_shards=1, cropped=True):
     writer_i = 0
     index = 0
     jobs_per_process = 300 * num_processes
+    failed = 0
+    # the workers are forked with the whole dataset in memory. A gc in a worker
+    # writes to every object it tracks, which copies all of it into each worker
+    # and runs out of memory, frozen objects are skipped
+    gc.collect()
+    gc.freeze()
     try:
         while index < len(samples):
             job_queue = Queue()
@@ -681,10 +686,26 @@ def create_tf_records(dataset, output_path, labels, num_shards=1, cropped=True):
                     for process in processes:
                         process.terminate()
                     exit()
+            for process in processes:
+                if process.exitcode != 0:
+                    failed += 1
+                    logging.error(
+                        "Writer %s exited with %s (-9 is killed, e.g. out of "
+                        "memory), samples are missing and its %s-%s-*.tfrecord "
+                        "files may be truncated",
+                        process.pid,
+                        process.exitcode,
+                        writer_i - 1,
+                        process.pid,
+                    )
             logging.info("Saved %s", len(samples))
 
     except:
         logging.error("Error saving track info", exc_info=True)
+    finally:
+        gc.unfreeze()
+    if failed:
+        logging.error("%s writers failed, %s is incomplete", failed, output_path)
 
     for r in dataset.recs.values():
         r.rec_data = None
