@@ -11,3 +11,4 @@ audiomentations
 ydf
 pandas
 opencv-python
+soundata  # scripts/soundata_download.py

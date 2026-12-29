@@ -134,6 +134,7 @@ NOISE_LABELS = [
     "Walk_or_footsteps",
     "Wind",
     "Writing",
+    "air_conditioner",
     "airplane",
     "beach",
     "breathing",
@@ -153,16 +154,20 @@ NOISE_LABELS = [
     "crackling_fire",
     "door_wood_creaks",
     "door_wood_knock",
+    "drilling",
     "drinking_sipping",
     "engine",
+    "engine_idling",
     "factory",
     "fan",
     "fireworks",
     "footsteps",
     "forest",
     "glass_breaking",
+    "gun_shot",
     "hand_saw",
     "helicopter",
+    "jackhammer",
     "keyboard_typing",
     "library",
     "mouse_click",
@@ -194,6 +199,7 @@ ANIMAL_LABELS = [
     "cat",
     "cow",
     "dog",
+    "dog_bark",
     # "dolphin",
     # "donkey",
     # "elephant",
@@ -217,6 +223,7 @@ HUMAN_LABELS = [
     "Crying baby",
     "Laughing",
     "Sneezing",
+    "children_playing",
     "coughing",
     "crying_baby",
     "laughing",
@@ -235,7 +242,17 @@ EXTRA_LABELS = ["rooster", "frog", "insect", "human", "noise", "animal"]
 OTHER_LABELS = []
 # never trained on, even if they have enough samples. Samples with only these
 # labels are dropped, samples with other labels too keep the other labels
-EXCLUDED_LABELS = ["frog", "weta", "tree-weta"]
+EXCLUDED_LABELS = [
+    "frog",
+    "weta",
+    "tree-weta",
+    # not used by scripts/soundata_download.py, bird clips from overseas and
+    # music that often has singing. chirping_birds is also in NOISE_LABELS, this
+    # stops it being trained as noise
+    "chirping_birds",
+    "crow",
+    "street_music",
+]
 
 
 for l in NOISE_LABELS:

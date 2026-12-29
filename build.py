@@ -1428,6 +1428,8 @@ def main():
     dataset_counts = {}
     dataset_recs = {}
     # split_noise still needs the birdnet results
+    if args.noise_dataset:
+        use_track_birdnet([dataset] + datasets)
     free_metadata([dataset] + datasets, keep_birdnet=args.noise_dataset)
     # every primary, secondary and soft tag, so training can look up tags that
     # are only ever secondary or soft
@@ -1495,6 +1497,31 @@ def main():
     split_filename = f"{base_dir}/training-data/training-split.json"
     with open(split_filename, "w") as f:
         json.dump({"seed": config.seed, "recs": dataset_recs}, f, indent=4)
+
+
+def use_track_birdnet(datasets):
+    """Gives recordings without their own birdnet results (birdnetanalyse.py)
+    those of their tracks (addtracks.py), for split_noise. Both are in the
+    recording's times. Call before free_metadata, which removes the tracks"""
+    used = set()
+    without = set()
+    for dataset in datasets:
+        for rec in dataset.recs.values():
+            if rec.id in used or "birdnet" in rec.metadata:
+                continue
+            tracks = rec.metadata.get("Tracks") or rec.metadata.get("tracks") or []
+            results = [t["birdnet"] for t in tracks if t.get("birdnet") is not None]
+            if results:
+                rec.metadata["birdnet"] = [d for r in results for d in r]
+                used.add(rec.id)
+            else:
+                without.add(rec.id)
+    logging.info(
+        "Noise check using the tracks' birdnet results for %s recordings, %s have "
+        "no birdnet results so aren't checked",
+        len(used),
+        len(without),
+    )
 
 
 def free_metadata(datasets, keep_birdnet=False):
@@ -1821,7 +1848,9 @@ def parse_args():
         type=float,
         default=0.5,
         help="Noise only samples overlapping a birdnet bird "
-        "detection with at least this confidence are dropped",
+        "detection with at least this confidence are dropped. Uses the "
+        "recording's birdnet results (birdnetanalyse.py), else its tracks' "
+        "(addtracks.py)",
     )
     parser.add_argument(
         "--tag-from",

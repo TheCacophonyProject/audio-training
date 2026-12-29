@@ -1024,10 +1024,10 @@ def load_noise_dataset(filenames, num_labels, labels, args, excluded_tags=None):
 
     Clips are chosen by their tags, so this works whether or not noise is a
     label. A clip is kept only if every tag is a noise label not in
-    excluded_tags, and no tag remaps to a label other than noise, so mixing
-    never adds another class's sound without its label
+    excluded_tags or EXCLUDED_LABELS, and no tag remaps to a label other than
+    noise, so mixing never adds another class's sound without its label
     """
-    excluded_tags = excluded_tags or []
+    excluded_tags = list(excluded_tags or []) + EXCLUDED_LABELS
     allowed = [t for t in NOISE_LABELS if t not in excluded_tags]
     # e.g. rain when rain is its own label
     main_i = args["remap_table"].lookup(tf.constant(allowed)).numpy()
@@ -1166,7 +1166,8 @@ def get_a_dataset(dir, labels, args):
     table_remap = dict(remapped)
     if "noise" not in labels:
         for tag in NOISE_LABELS:
-            if table_remap.get(tag, -1) == -1:
+            # excluded labels stay -1 so their samples are dropped
+            if tag not in EXCLUDED_LABELS and table_remap.get(tag, -1) == -1:
                 table_remap[tag] = NOISE_TAG
     if not args.get("drop_untrained", False):
         untrained = [
