@@ -28,6 +28,9 @@ API_URL = "https://xeno-canto.org/api/3/recordings"
 USER_AGENT = "audio-training-downloader"
 QUALITIES = "ABCDE"
 DEFAULT_COUNTRY = "New Zealand"
+# seconds to wait for a search, and before each retry of one that failed
+API_TIMEOUT = 120
+RETRY_WAITS = (10, 30, 60, 120)
 
 
 def parse_args():
@@ -147,6 +150,31 @@ def location_query(args):
     return ""
 
 
+def api_get(params):
+    """The API's response, tried again if it is slow, drops the connection, is
+    busy (429) or has a server error (5xx)"""
+    for wait in (*RETRY_WAITS, None):
+        try:
+            r = requests.get(
+                API_URL,
+                params=params,
+                headers={"User-Agent": USER_AGENT},
+                timeout=API_TIMEOUT,
+            )
+            if r.status_code != 429 and r.status_code < 500:
+                return r
+            problem = f"status {r.status_code}"
+        except (requests.Timeout, requests.ConnectionError) as e:
+            # not the message, it can have the url with the key in it
+            problem = type(e).__name__
+        if wait is None:
+            raise SystemExit(
+                f"Xeno-canto search failed {len(RETRY_WAITS) + 1} times, last: {problem}"
+            )
+        logging.warning("Xeno-canto search: %s, trying again in %ss", problem, wait)
+        time.sleep(wait)
+
+
 def search(query, args):
     """Every recording matching query, over all pages"""
     page = 1
@@ -160,9 +188,7 @@ def search(query, args):
         }
         # never log the key
         logging.info("Searching %s page %s", query, page)
-        r = requests.get(
-            API_URL, params=params, headers={"User-Agent": USER_AGENT}, timeout=60
-        )
+        r = api_get(params)
         try:
             results = r.json()
         except ValueError:
