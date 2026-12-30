@@ -12,6 +12,17 @@ import mellayer  # noqa: F401
 
 # Script used to prepare model for deployment
 
+TAXONOMY_FILE = Path("eBird_taxonomy_v2024.csv")
+# RELABEL_MAP keys that are eBird codes of a different bird to the label they
+# map to, old tags used them by mistake. brncre is the North American Brown
+# Creeper, not the NZ one (pipipi1), it would let pipipi through there
+NOT_LABEL_EBIRD_IDS = {"brncre"}
+
+
+def taxonomy_codes():
+    with TAXONOMY_FILE.open(encoding="utf-8-sig") as f:
+        return {row["SPECIES_CODE"] for row in csv.DictReader(f)}
+
 
 def parse_args():
     parser = argparse.ArgumentParser()
@@ -103,8 +114,14 @@ def format_metadata(metadata):
     # remapped_labels only has the tags the dataset had, add every ebird id
     # RELABEL_MAP merges into a label (all the kiwi species into kiwi,
     # subspecies into their species), the location filter matches on these
+    # ebird_map only has codes some name still maps to, utils maps "redpoll"
+    # to comred so redpol1 (the 2024 taxonomy's redpoll species) isn't in it,
+    # check codes against the taxonomy too
+    codes = taxonomy_codes()
     for k, v in RELABEL_MAP.items():
-        if v in ebird_labels and k in ebird_map:
+        if k in NOT_LABEL_EBIRD_IDS:
+            continue
+        if v in ebird_labels and (k in ebird_map or k in codes):
             lbl_to_ebirds.setdefault(v, []).append(k)
 
     ebird_ids = []
