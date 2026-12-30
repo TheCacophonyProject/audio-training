@@ -23,6 +23,11 @@ RELABEL_MAP = {
     "kelgul": "gull",
     "larus": "gull",
     "rebgul1": "gull",
+    # oystercatchers sound alike and people often only tag "oystercatcher"
+    # (oyster1). BirdNET's Eurasian one is an alias in scripts/auto_tagger.py
+    "varoys1": "oyster1",
+    "soioys1": "oyster1",
+    "chaoys1": "oyster1",
     "new zealand dotterel": "rebdot1",
     "dobplo1": "rebdot1",
     "sackin1": "sackin3",
@@ -98,6 +103,9 @@ BIRD_TRAIN_LABELS = [
     # about 39 train recordings so under the 50 set_specific_by_count needs.
     # Without it gull calls were called morepork
     "gull",
+    # kereru, about 24 train recordings and 8 validation recordings so under
+    # what set_specific_by_count needs, more from scripts/xeno_rare_labels.py
+    "nezpig2",
 ]
 from utils import get_all_birds
 
@@ -286,7 +294,14 @@ class TagFrom(IntEnum):
     BOTH = 1
     BIRDNET = 2
     CACOPHONY = 3
+    # neither model found it, the probe did (auto_tagger.py PROBE_FALLBACK)
+    PROBE = 4
 
 
 # auto_tagger.py's "from" values, a tag without one is a person's
-TAG_FROM = {"both": TagFrom.BOTH, "birdnet": TagFrom.BIRDNET, "cacophony": TagFrom.CACOPHONY}
+TAG_FROM = {
+    "both": TagFrom.BOTH,
+    "birdnet": TagFrom.BIRDNET,
+    "cacophony": TagFrom.CACOPHONY,
+    "probe": TagFrom.PROBE,
+}

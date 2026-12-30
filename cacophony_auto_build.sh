@@ -3,6 +3,8 @@
 # build them as an extra training dataset, no training. See CacophonyTagging.md.
 # As cacophony_auto_tag.sh but with no geo filter, and BirdNET's related species
 # agree through auto_tagger's BIRDNET_ALIASES e.g. Eurasian Bittern for ausbit1.
+# Birds in auto_tagger's BIRDNET_ONLY (kereru) need only BirdNET while the model
+# has no label for them.
 # BirdNET is redone where it was run with a geo list, the model's results only if
 # they're from other weights.
 # Run on cp with nothing else training.

@@ -89,6 +89,8 @@ LABELS = {
     # over the cap but weak in the same model (F-score under 0.6)
     "tui1": [("prosthemadera", "novaeseelandiae")],  # 0.46
     "eurbla": [("turdus", "merula")],  # 0.60
+    # kereru, not a label yet, only 44 samples in tier1 and 6 in our recordings
+    "nezpig2": [("hemiphaga", "novaeseelandiae")],
     # not labels yet, common on Summit Road
     "skylar": [("alauda", "arvensis")],
     "eurgol": [("carduelis", "carduelis")],

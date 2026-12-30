@@ -1851,7 +1851,7 @@ def parse_args():
     parser.add_argument(
         "--tag-from",
         action="append",
-        choices=["birdnet", "cacophony", "both"],
+        choices=["birdnet", "cacophony", "both", "probe"],
         help="Only use automatic tags (auto_tagger.py) found by this, repeat "
         "for more e.g. --tag-from both --tag-from birdnet. both for tags "
         "BirdNET and the cacophony model agree on. BirdNET tags "

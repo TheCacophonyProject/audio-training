@@ -24,6 +24,7 @@ python3 scripts/tier1meta.py /data2/audio-training/tier1
     - Each tag records which model found the bird there: `birdnet`, `cacophony` or `both`.
 
 6. **Handle birds that can't be placed.**
+    - Birds in `PROBE_FALLBACK` in `scripts/auto_tagger.py` (only kererū, `nezpig2`, for now) use the window the probe chose, if it scored at least 0.4. It is read from the clip's `confirmed-tracks`, which `confirmed_build.sh` writes. These tags are marked `probe`.
     - A secondary bird neither model finds is added to the primary bird's best track as an unconfirmed "soft" tag, which is never used as a training label.
     - If no primary bird can be placed, the clip gets no new tracks.
 

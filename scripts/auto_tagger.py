@@ -8,7 +8,8 @@ false, build.py --auto-tags decides whether they are used.
 where BirdNET (>= --birdnet-threshold) and the model (a window overlapping at
 least half of it scoring >= the label's threshold) find the same bird, a new
 track of exactly that window is made with those birds, and any other bird
-BirdNET finds in the window (>= --secondary-threshold) as secondary. The
+BirdNET finds in the window (>= --secondary-threshold) as secondary. Birds in
+BIRDNET_ONLY need only BirdNET while the model has no label for them. The
 recording's own tracks are left as they are, as are tracks with a human tag.
 Folders are searched recursively.
 
@@ -24,6 +25,9 @@ build.py makes them soft labels (weight 0), never labels. A track
 whose primary isn't placed gets none. The track the hints came from gets "source":
 --original-source (tier1), for build.py --skip-track-sources tier1 --auto-tags only.
 Run addtracks.py --birdnet-overlap 2 on them first for BirdNET windows 1s apart.
+Birds in PROBE_FALLBACK that BirdNET and the model don't find are put on the
+probe's window of them instead, from the clip's "confirmed-tracks"
+(write_best_windows.py), "from": "probe".
 
 BirdNET birds the geo model doesn't expect where and when a recording was made
 (the eBird codes addtracks.py saves in birdnet_geo) are ignored, except a
@@ -101,12 +105,33 @@ BIRDNET_ALIASES = {
     "wilplo": "rebdot1",  # Wilson's Plover, a Charadrius like our dotterels
     "whtfan1": "nezfan1",  # White-throated Fantail
     "gryger1": "noiger1",  # Gray Gerygone, only on Norfolk (NORFOLK_ONLY)
+    # not in NZ. Ours (varoys1, soioys1) are merged into oyster1 by RELABEL_MAP
+    "euroys1": "oyster1",  # Eurasian Oystercatcher
+    # overseas pipits, ours is the only one in NZ
+    "trepip": "auspip3",  # Tree Pipit
+    "meapip1": "auspip3",  # Meadow Pipit
+    "tawpip1": "auspip3",  # Tawny Pipit
 }
 # gryger1 is our grey warbler too, which isn't on Norfolk: there BirdNET's
 # gryger1 is only ever the alias, elsewhere never
 NORFOLK_ONLY = {"gryger1"}
 # Norfolk Island and Phillip Island
 NORFOLK = {"lat": (-29.2, -28.9), "lng": (167.8, 168.1)}
+# --hinted: labels put on the probe's window (confirmed-tracks) when neither
+# BirdNET nor the model finds them. For birds BirdNET rarely finds that the model
+# has no label for. Once a model has the label it places them itself, as a hinted
+# bird's best window needs no minimum score
+PROBE_FALLBACK = {
+    "nezpig2",  # kereru, BirdNET found it in 40 of tier1's 136 clips
+}
+# --agreed-windows: birds BirdNET alone can tag ("from": "birdnet") while the
+# model has no label for them so can't agree. Once it has, both must find them
+BIRDNET_ONLY = {
+    "nezpig2",  # kereru
+}
+# a probe window starting within this many seconds of a BirdNET or model window
+# uses that window, so birds in it share a track. Those are 1s apart
+PROBE_SNAP = 0.5
 # marks the tracks this script makes, so a re-run can remove them, and the
 # "source" of every tag and track it makes, see build.py --auto-tags
 GENERATED_BY = "auto_tagger"
@@ -396,7 +421,8 @@ def agreed_windows(
     """[(start, end, tags)] of the track's BirdNET windows where BirdNET and the
     model find the same bird, its tags those birds and as secondary the other
     birds BirdNET finds there. A BirdNET bird in BIRDNET_ALIASES agrees with
-    the model having our label for it instead"""
+    the model having our label for it instead. BIRDNET_ONLY birds the model has
+    no label for don't need it to agree"""
     windows = birdnet_windows(
         track, taxonomy, "", None, min(a.birdnet_threshold, a.secondary_threshold)
     )
@@ -419,6 +445,7 @@ def agreed_windows(
             )
 
         agreed = set()
+        birdnet_only = set()
         aliased = {}
         for c, v in found.items():
             if v < a.birdnet_threshold or c in NOT_BIRDS:
@@ -432,6 +459,12 @@ def agreed_windows(
             if model_has(c):
                 agreed.add(c)
                 continue
+            # no model_labels is a recording the model hasn't been run on
+            if c in BIRDNET_ONLY and model_labels and c not in model_labels:
+                agreed.add(c)
+                birdnet_only.add(c)
+                counts[("birdnet only", c)] += 1
+                continue
             ours = BIRDNET_ALIASES.get(c)
             if ours is None or (c in NORFOLK_ONLY and not norfolk):
                 continue
@@ -442,7 +475,7 @@ def agreed_windows(
             continue
         tags = []
         for c in sorted(agreed):
-            tag = make_tag(c, True, True, False, model_labels)
+            tag = make_tag(c, True, c not in birdnet_only, False, model_labels)
             if c in aliased and c not in found:
                 tag["birdnet_alias"] = aliased[c]
             tags.append(tag)
@@ -512,6 +545,33 @@ def track_birdnet(track, meta):
     ]
 
 
+def probe_window(track, meta, label, cache):
+    """((start, end), score) of the probe's window of a bird people tagged on
+    track, None if it has none or the probe scored the bird under
+    write_best_windows.py --min-score in every window. From the clip's
+    confirmed-tracks, its own or the _secondary ones made from it"""
+    scored = list(track.get("primary_starts") or []) if any(
+        hint_label(t, cache) == label
+        for t in track.get("tags") or []
+        if not t.get("secondary")
+    ) else [
+        s
+        for what, starts in (track.get("secondary_starts") or {}).items()
+        if hint_label({"what": what}, cache) == label
+        for s in starts
+    ]
+    if not scored:
+        return None
+    found = [
+        ((c["start"], c["end"]), c["score"])
+        for c in meta.get("confirmed-tracks") or []
+        if c.get("source_track") == track.get("id")
+        and c.get("score") is not None
+        and any(hint_label(t, cache) == label for t in c.get("tags") or [])
+    ]
+    return max(found, key=lambda f: f[1], default=None)
+
+
 def hinted_windows(track, meta, a, thresholds, taxonomy, cache, counts, norfolk=False):
     """[(start, end, tags)] for a track people tagged: each bird they tagged
     put on the window it is most likely in, BirdNET's highest scoring window of
@@ -519,7 +579,8 @@ def hinted_windows(track, meta, a, thresholds, taxonomy, cache, counts, norfolk=
     every other window where BirdNET (>= --birdnet-threshold) or the model (>=
     the label's threshold) finds it too. Each tag's "from" says which found it
     in that window: both, birdnet or cacophony. Birds sharing a window share
-    it, the primaries' best window first. Birds neither places are soft
+    it, the primaries' best window first. PROBE_FALLBACK birds neither places are
+    put on the probe's window ("from" probe). Birds nothing places are soft
     ("confirmed": false) secondary tags of the primaries' window. [] if no
     primary is placed"""
     detections = []
@@ -602,6 +663,27 @@ def hinted_windows(track, meta, a, thresholds, taxonomy, cache, counts, norfolk=
                 for w in model_wins
                 if w["scores"].get(model_label, -1) >= a.hint_model
             ]
+        if not found and label in PROBE_FALLBACK:
+            probe = probe_window(track, meta, label, cache)
+            if probe is not None:
+                window, score = key(*probe[0]), probe[1]
+                near = min(grid, key=lambda w: abs(w[0] - window[0]), default=None)
+                if (
+                    near is not None
+                    and abs(near[0] - window[0]) <= PROBE_SNAP
+                    and abs(near[1] - window[1]) <= PROBE_SNAP
+                ):
+                    window = near
+                tag = make_tag(label, False, False, False, None)
+                tag["from"] = "probe"
+                tag["hint"] = kind
+                tag["placed"] = "best"
+                tag["confirmed"] = True
+                tag["score"] = score
+                counts[("hint placed", f"{kind} probe")] += 1
+                counts[("hint placed by probe", label)] += 1
+                windows.setdefault(window, []).append(tag)
+                continue
         if not found:
             counts[("hint not placed", f"{label} {kind}")] += 1
             unplaced.append((label, kind))
@@ -990,7 +1072,13 @@ def main():
                 flush=True,
             )
         if a.hinted:
-            for kind in ("hint tracks", "hint placed", "hint also found", "hint not placed"):
+            for kind in (
+                "hint tracks",
+                "hint placed",
+                "hint placed by probe",
+                "hint also found",
+                "hint not placed",
+            ):
                 found = {k[1]: v for k, v in counts.items() if k[0] == kind}
                 print(f"  {kind}: {dict(sorted(found.items()))}", flush=True)
             print(f"  {counts[('window tracks', '')]} hinted window tracks", flush=True)
@@ -1006,6 +1094,8 @@ def main():
         if a.both_tags:
             print(f"  tagged only by both models agreeing: {both}", flush=True)
         if a.agreed_windows:
+            only = {k[1]: v for k, v in counts.items() if k[0] == "birdnet only"}
+            print(f"  windows with a bird only BirdNET can find: {only}", flush=True)
             agreed = {k[1]: v for k, v in counts.items() if k[0] == "agreed"}
             window_secondary = {
                 k[1]: v for k, v in counts.items() if k[0] == "window secondary"

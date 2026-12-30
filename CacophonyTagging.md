@@ -66,6 +66,7 @@ This finds birds in tracks nobody has tagged.
 
 3. **Find windows where both models agree.** BirdNET must score the bird at least 0.5, and the cacophony model must reach its tuned threshold for that bird in a window covering at least half of the same audio.
     - Some BirdNET species count as a match for a related bird of ours, such as Eurasian Bittern for Australasian Bittern.
+    - Birds in `BIRDNET_ONLY` in `scripts/auto_tagger.py` (only kererū, `nezpig2`, for now) need only BirdNET's 0.5 while the cacophony model has no label for them. Once it has one, both must agree.
 
 4. **Make a new 3s track for each of those windows.**
     - The birds both models agree on are its main tags.
